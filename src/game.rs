@@ -487,7 +487,7 @@ pub fn latest_tick() -> Option<u32> {
                 let Ok(modified) = meta.modified() else {
                     continue;
                 };
-                if newest.as_ref().map_or(true, |(t, _)| modified > *t) {
+                if newest.as_ref().is_none_or(|(t, _)| modified > *t) {
                     newest = Some((modified, path));
                 }
             }
@@ -542,7 +542,7 @@ fn valid_base(pid: u32, base: u64, saved: Option<f64>) -> bool {
     let Ok(money) = read_f64(pid, base + CRED_OFF) else {
         return false;
     };
-    if !money.is_finite() || money < 0.0 || money > 1e12 {
+    if !money.is_finite() || !(0.0..=1e12).contains(&money) {
         return false;
     }
     if let Some(saved) = saved {
@@ -620,10 +620,8 @@ fn scan_for_base(
                     continue;
                 }
                 let base = addr - TICK_OFF;
-                if valid_base(pid, base, saved) {
-                    if best.map_or(true, |(t, _)| value > t) {
-                        best = Some((value, base));
-                    }
+                if valid_base(pid, base, saved) && best.is_none_or(|(t, _)| value > t) {
+                    best = Some((value, base));
                 }
             }
             pos += n as u64;
@@ -656,7 +654,7 @@ fn scan_for_money(pid: u32, regions: &[(u64, u64)], expected: f64, tolerance: f6
                 let base = addr - CRED_OFF;
                 if valid_base(pid, base, None) {
                     let tick = read_u32(pid, base + TICK_OFF).unwrap_or(0);
-                    if best.map_or(true, |(t, _)| tick > t) {
+                    if best.is_none_or(|(t, _)| tick > t) {
                         best = Some((tick, base));
                     }
                 }
@@ -700,7 +698,7 @@ pub fn locate(pid: u32) -> Result<u64> {
         }
     }
     if let Some(saved) = saved {
-        if let Some(base) = locate_by_money(pid, saved).ok() {
+        if let Ok(base) = locate_by_money(pid, saved) {
             return Ok(base);
         }
     }
@@ -857,14 +855,6 @@ pub fn write_scaled_dynamite(pid: u32, base: u64, mult: f32) -> Result<()> {
 }
 
 pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
-    let sig = read_u32(pid, addr + 0x88)?;
-    if sig != 0x3F80_0000 {
-        bail!("not a vehicle config");
-    }
-    let sig2 = read_u32(pid, addr + 0x100)?;
-    if sig2 != 0x4040_0000 {
-        bail!("not a vehicle config");
-    }
     let mut fields = Vec::new();
     for def in BIKE_FIELDS {
         fields.push((def.name, read_f32(pid, addr + def.offset)?));
@@ -876,10 +866,23 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
             .map(|(_, v)| *v)
             .unwrap_or(0.0)
     };
-    if !(0.001..=1_000_000.0).contains(&get("mass"))
-        || !(0.01..=10_000_000.0).contains(&get("thrust"))
-        || !(100.0..=100_000_000.0).contains(&get("power"))
-        || get("brake") <= 0.0
+    // Broad ranges that accept real user modifications (including extreme
+    // values like a 100000 gear) while still rejecting random memory.
+    let v = |name: &str| get(name);
+    if !(v("mass") > 0.0 && v("mass") <= 10_000_000.0)
+        || !(v("wheelbase") > 0.0 && v("wheelbase") <= 100.0)
+        || !(v("thrust") >= 0.0 && v("thrust") <= 1e9)
+        || !(v("brake") >= 0.0 && v("brake") <= 1e9)
+        || !(v("power") >= 0.0 && v("power") <= 1e9)
+        || !(v("cd_area") >= 0.0 && v("cd_area") <= 1e5)
+        || !(v("limit_speed") >= 0.0 && v("limit_speed") <= 1e5)
+        || !(v("rider_mass") >= 0.0 && v("rider_mass") <= 1e6)
+        || !(v("upturn_deg") >= 0.0 && v("upturn_deg") <= 360.0)
+        || !(v("bear_cone_deg") >= 0.0 && v("bear_cone_deg") <= 360.0)
+        || !(v("crash_land") >= 0.0 && v("crash_land") <= 1e9)
+        || !(v("hold_dv") >= 0.0 && v("hold_dv") <= 1e9)
+        || !(v("catch_friction") >= 0.0 && v("catch_friction") <= 1e6)
+        || !(v("crash_friction") >= 0.0 && v("crash_friction") <= 1e6)
     {
         bail!("vehicle fields out of range");
     }
@@ -900,12 +903,9 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
         .collect();
     if gears
         .iter()
-        .any(|g| !g.is_finite() || *g <= 0.0 || *g > 500.0)
+        .any(|g| !g.is_finite() || *g <= 0.0 || *g > 1e9)
     {
         bail!("vehicle gear values invalid");
-    }
-    if gears.windows(2).any(|w| w[0] > w[1] + 1e-6) {
-        bail!("vehicle gears not ordered");
     }
     Ok(VehicleInfo {
         addr,
@@ -915,12 +915,27 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
     })
 }
 
-pub fn scan_vehicles(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
+pub fn scan_vehicles_fast(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
     let regions = memory::writable_regions(pid)?;
-    let fast = scan_vehicle_pointers(pid, base, &regions);
-    if !fast.is_empty() {
-        return Ok(sort_vehicles(fast));
+    let mut scan_regions = Vec::new();
+    if let Some(region) = regions.iter().find(|(s, e)| *s <= base && base < *e) {
+        scan_regions.push(*region);
     }
+    for &region in &regions {
+        let small_low = region.0 < 0x1000_0000 && region.1 - region.0 <= 8 * 1024 * 1024;
+        if small_low && !scan_regions.contains(&region) {
+            scan_regions.push(region);
+        }
+    }
+    Ok(sort_vehicles(scan_vehicle_pointers(
+        pid,
+        &scan_regions,
+        &regions,
+    )))
+}
+
+pub fn scan_vehicles_deep(pid: u32) -> Result<Vec<VehicleInfo>> {
+    let regions = memory::writable_regions(pid)?;
     let mut found: Vec<VehicleInfo> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     const CHUNK: usize = 16 * 1024 * 1024;
@@ -953,6 +968,15 @@ pub fn scan_vehicles(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
     Ok(sort_vehicles(found))
 }
 
+pub fn scan_vehicles(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
+    let fast = scan_vehicles_fast(pid, base)?;
+    if fast.is_empty() {
+        scan_vehicles_deep(pid)
+    } else {
+        Ok(fast)
+    }
+}
+
 fn sort_vehicles(mut found: Vec<VehicleInfo>) -> Vec<VehicleInfo> {
     found.sort_by(|a, b| {
         let pa = a
@@ -975,46 +999,46 @@ fn sort_vehicles(mut found: Vec<VehicleInfo>) -> Vec<VehicleInfo> {
 /// Fast path: the live machine registry holds pointers to the class configs near
 /// the game-state object. Scanning those few MiB for config pointers avoids a
 /// 4+ GiB signature scan.
-fn scan_vehicle_pointers(pid: u32, base: u64, regions: &[(u64, u64)]) -> Vec<VehicleInfo> {
-    let mut found = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let low: Vec<(u64, u64)> = regions
-        .iter()
-        .copied()
-        .filter(|(s, e)| *s < 0x1000_0000 || (*s <= base && base < *e))
-        .collect();
+fn scan_vehicle_pointers(
+    pid: u32,
+    scan_regions: &[(u64, u64)],
+    all_regions: &[(u64, u64)],
+) -> Vec<VehicleInfo> {
+    let mut pointers = std::collections::HashSet::new();
     const CHUNK: usize = 8 * 1024 * 1024;
-    for (start, end) in low {
+    for &(start, end) in scan_regions {
         let mut pos = start;
         while pos < end {
             let n = ((end - pos) as usize).min(CHUNK);
             let Ok(data) = memory::read(pid, pos, n) else {
                 break;
             };
-            for (i, chunk) in data.chunks_exact(8).enumerate() {
+            for chunk in data.chunks_exact(8) {
                 let ptr = u64::from_le_bytes([
                     chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
                 ]);
-                if ptr < 0x10000 || ptr > 0x0000_7FFF_FFFF_FFFF {
-                    continue;
+                if (0x10000..=0x0000_7FFF_FFFF_FFFF).contains(&ptr)
+                    && contains_addr(all_regions, ptr)
+                {
+                    pointers.insert(ptr);
                 }
-                if !regions.iter().any(|(s, e)| *s <= ptr && ptr < *e) {
-                    continue;
-                }
-                if !seen.insert(ptr) {
-                    continue;
-                }
-                if let Ok(info) = read_vehicle(pid, ptr) {
-                    found.push(info);
-                }
-                let _ = i;
             }
             pos += n as u64;
+        }
+    }
+    let mut found = Vec::new();
+    for ptr in pointers {
+        if let Ok(info) = read_vehicle(pid, ptr) {
+            found.push(info);
         }
     }
     found
 }
 
+fn contains_addr(regions: &[(u64, u64)], addr: u64) -> bool {
+    let idx = regions.partition_point(|(start, _)| *start <= addr);
+    idx > 0 && addr < regions[idx - 1].1
+}
 fn collect_candidate(
     pid: u32,
     sig_addr: u64,

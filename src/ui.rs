@@ -46,6 +46,7 @@ pub enum Message {
     ScaleDynamite(f32),
     ScaleVehicle(u64, f32),
     ScanVehicles,
+    DeepScanVehicles,
     VehiclesScanned(Result<Vec<VehicleInfo>, String>),
 }
 
@@ -370,9 +371,23 @@ impl App {
             Message::ScanVehicles => {
                 if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
                     self.busy = true;
-                    self.status = "Scanning for vehicle configs...".into();
+                    self.status = "Fast vehicle scan...".into();
                     return Task::perform(
-                        async move { game::scan_vehicles(pid, g.base).map_err(|e| format!("{e:#}")) },
+                        async move {
+                            game::scan_vehicles_fast(pid, g.base).map_err(|e| format!("{e:#}"))
+                        },
+                        Message::VehiclesScanned,
+                    );
+                }
+                self.status = "Connect to the game first.".into();
+                Task::none()
+            }
+            Message::DeepScanVehicles => {
+                if let Some(pid) = self.pid {
+                    self.busy = true;
+                    self.status = "Deep vehicle scan (this can take a minute)...".into();
+                    return Task::perform(
+                        async move { game::scan_vehicles_deep(pid).map_err(|e| format!("{e:#}")) },
                         Message::VehiclesScanned,
                     );
                 }
@@ -609,12 +624,25 @@ impl App {
             .size(12),
         ]
         .spacing(8);
-        let scan = if self.busy {
-            button(text("Scanning..."))
+        let fast: Element<'_, Message> = if self.busy {
+            button(text("Scanning...")).into()
         } else {
-            button(text("Scan vehicle configs")).on_press(Message::ScanVehicles)
+            button(text("Fast scan"))
+                .on_press(Message::ScanVehicles)
+                .into()
         };
-        col = col.push(scan);
+        let deep: Element<'_, Message> = if self.busy {
+            button(text("Working...")).into()
+        } else {
+            button(text("Deep scan (slow)"))
+                .on_press(Message::DeepScanVehicles)
+                .into()
+        };
+        col = col.push(row![fast, deep].spacing(8));
+        col = col.push(
+            text("Fast scan follows live config pointers. Deep scan searches all writable memory.")
+                .size(12),
+        );
         if self.vehicles.is_empty() {
             col = col.push(text("No vehicle configs loaded yet."));
         }

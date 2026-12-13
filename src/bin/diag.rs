@@ -7,6 +7,8 @@ mod memory;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let scan = args.iter().any(|a| a == "--vehicles");
+    let fast_only = args.iter().any(|a| a == "--fast");
+    let deep_only = args.iter().any(|a| a == "--deep");
     let write_test = args.iter().any(|a| a == "--write-test");
     let mut money: Option<f64> = None;
     let mut it = args.iter();
@@ -54,7 +56,14 @@ fn main() {
                 println!("walk {name}: {value}");
             }
             if scan {
-                match game::scan_vehicles(connected.pid, connected.game.base) {
+                let result = if fast_only {
+                    game::scan_vehicles_fast(connected.pid, connected.game.base)
+                } else if deep_only {
+                    game::scan_vehicles_deep(connected.pid)
+                } else {
+                    game::scan_vehicles(connected.pid, connected.game.base)
+                };
+                match result {
                     Ok(vehicles) => {
                         println!("vehicles found: {}", vehicles.len());
                         for v in &vehicles {

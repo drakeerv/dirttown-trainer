@@ -15,6 +15,9 @@ fn main() -> iced::Result {
 }
 
 fn diagnose(scan_vehicles: bool) -> iced::Result {
+    for line in game::debug_info() {
+        println!("{line}");
+    }
     match game::connect() {
         Ok(connected) => {
             println!("pid: {}", connected.pid);

@@ -13,6 +13,8 @@ Works with the game running natively on Windows, or under Proton on Linux.
   mass, wheelbase, thrust, brake, power, engine braking, drag, gear speeds, crash thresholds and rider grip.
   Vehicle support is profile-driven; the **dirtbike** profile is fully mapped. Other machine classes in
   Dirt Town use different internal layouts, so they need their own profile added in `src/game.rs`.
+  Modified values are accepted by the validator, so a config does not disappear from the trainer after
+  you apply an extreme stat.
 
 Every stat has its own input and **Apply** button, so nothing is changed unless you ask for it. Preset
 buttons (`Stock`, `2x`, `10x`) exist where they make sense.
@@ -48,8 +50,11 @@ If **Connect** cannot find the running game:
 ### Notes
 
 - The trainer reads/writes the live process only; it does not edit save files.
-- Vehicle scans use the live config pointer table first and are usually instant. If that fails, the
-  fallback signature scan can take 10-60 seconds.
+- **Fast scan** follows the live machine registry pointer table in the game-state heap. It finds the
+  current config even after the config address moves, and it works for configs you have already
+  modified (for example a 100000 gear). It normally takes a second or two.
+- **Deep scan** is the fallback. It searches writable memory for the mapped layout signature and can
+  take around 20 seconds. If a vehicle class has not been spawned or loaded yet, neither scan can find it.
 - The game state address changes on every game launch; the trainer relocates it automatically.
 - Some systems restrict `/proc/<pid>/mem`; the trainer needs the usual ptrace/proc-mem access that a
   same-user process normally has.
