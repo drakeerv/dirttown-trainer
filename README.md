@@ -6,10 +6,10 @@ Works with the game running natively on Windows, or under Proton on Linux.
 
 ## Features
 
-- **Money** — set, add to, or subtract from the live account balance.
-- **Player / on foot** — walk speed, acceleration, run, sprint, turn rate, jump speed, capsule size, step-up.
-- **Dynamite / explosions** — max simultaneously placed charges plus every `[blast]` stat: radius, throw speed, crater radius/depth/budget, launch/release speeds, spray, soil disturbance, etc.
-- **Vehicles** — scans for live machine configs and exposes every mapped stat individually:
+- **Money** : set, add to, or subtract from the live account balance.
+- **Player / on foot** : walk speed, acceleration, run, sprint, turn rate, jump speed, capsule size, step-up.
+- **Dynamite / explosions** : max simultaneously placed charges plus every `[blast]` stat: radius, throw speed, crater radius/depth/budget, launch/release speeds, spray, soil disturbance, etc.
+- **Vehicles** : scans for live machine configs and exposes every mapped stat individually:
   mass, wheelbase, thrust, brake, power, engine braking, drag, gear speeds, crash thresholds and rider grip.
   Vehicle support is profile-driven; the **dirtbike** profile is fully mapped. Other machine classes in
   Dirt Town use different internal layouts, so they need their own profile added in `src/game.rs`.
@@ -20,7 +20,7 @@ buttons (`Stock`, `2x`, `10x`) exist where they make sense.
 ## Download
 
 Grab the latest `dirttown-trainer-linux-x86_64` or `dirttown-trainer-windows-x86_64.exe` from the
-[Releases](../../releases) page. Every push to `main` builds both and publishes a new release.
+[Releases](https://github.com/drakeerv/dirttown-trainer/releases) page. Every push to `main` builds both and publishes a new release.
 
 ## Usage
 
@@ -36,7 +36,8 @@ run the trainer as administrator.
 ### Notes
 
 - The trainer reads/writes the live process only; it does not edit save files.
-- Vehicle scans read a few GiB of process memory and can take 10–60 seconds.
+- Vehicle scans use the live config pointer table first and are usually instant. If that fails, the
+  fallback signature scan can take 10-60 seconds.
 - The game state address changes on every game launch; the trainer relocates it automatically.
 - Some systems restrict `/proc/<pid>/mem`; the trainer needs the usual ptrace/proc-mem access that a
   same-user process normally has.

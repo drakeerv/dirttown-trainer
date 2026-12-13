@@ -5,6 +5,12 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Task};
 use std::collections::HashMap;
 
+const LABEL_W: f32 = 200.0;
+const VALUE_W: f32 = 120.0;
+const INPUT_W: f32 = 150.0;
+const APPLY_W: f32 = 240.0;
+const JUMP_G: f32 = 9.81;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Section {
     #[default]
@@ -32,15 +38,14 @@ pub enum Message {
     ApplyCharges,
     ApplyBlast(String),
     ApplyWalk(String),
+    ApplyJumpHeight,
     ApplyVehicleField(u64, String),
-    ApplyVehicleGears(u64),
+    ApplyVehicleGear(u64, usize),
+    ScaleWalk(f32),
+    ScaleDynamite(f32),
+    ScaleVehicle(u64, f32),
     ScanVehicles,
     VehiclesScanned(Result<Vec<VehicleInfo>, String>),
-    StockBlast,
-    ScaleBlast(f32),
-    StockWalk,
-    ScaleWalkSpeed(f32),
-    StockVehicle(u64),
 }
 
 #[derive(Default)]
@@ -75,6 +80,14 @@ impl App {
             for (name, value) in &g.walk {
                 self.inputs.insert(format!("walk.{name}"), fmt_f32(*value));
             }
+            let jump = g
+                .walk
+                .iter()
+                .find(|(n, _)| *n == "walk_jump_speed")
+                .map(|(_, v)| *v)
+                .unwrap_or(0.0);
+            self.inputs
+                .insert("jump_height".into(), fmt_f32(jump * jump / (2.0 * JUMP_G)));
         }
         let vehicles = self.vehicles.clone();
         for v in &vehicles {
@@ -82,14 +95,10 @@ impl App {
                 self.inputs
                     .insert(vehicle_key(v.addr, name), fmt_f32(*value));
             }
-            self.inputs.insert(
-                vehicle_gear_key(v.addr),
-                v.gears
-                    .iter()
-                    .map(|g| fmt_f32(*g))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            );
+            for (i, gear) in v.gears.iter().enumerate() {
+                self.inputs
+                    .insert(vehicle_gear_key(v.addr, i), fmt_f32(*gear));
+            }
         }
     }
 
@@ -114,7 +123,7 @@ impl App {
         self.inputs.get(key)?.trim().parse::<f32>().ok()
     }
 
-    fn apply_vehicle_reload(&mut self, addr: u64) {
+    fn reload_vehicle(&mut self, addr: u64) {
         if let Some(pid) = self.pid {
             match game::read_vehicle(pid, addr) {
                 Ok(info) => {
@@ -122,7 +131,7 @@ impl App {
                         *slot = info;
                     }
                     self.load_inputs();
-                    self.status = format!("Applied at vehicle {addr:#x}.");
+                    self.status = format!("Updated vehicle {addr:#x}.");
                 }
                 Err(e) => self.set_error(e),
             }
@@ -252,12 +261,37 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ApplyJumpHeight => {
+                if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
+                    if let Some(height) = self
+                        .inputs
+                        .get("jump_height")
+                        .and_then(|s| s.trim().parse::<f32>().ok())
+                    {
+                        if height >= 0.0 {
+                            let speed = (2.0 * JUMP_G * height).sqrt();
+                            match game::write_walk_field(pid, g.base, "walk_jump_speed", speed) {
+                                Ok(()) => {
+                                    self.refresh_game();
+                                    self.status = format!("Jump height set to {height} m.");
+                                }
+                                Err(e) => self.set_error(e),
+                            }
+                        } else {
+                            self.status = "Jump height cannot be negative.".into();
+                        }
+                    } else {
+                        self.status = "Enter a valid jump height in metres.".into();
+                    }
+                }
+                Task::none()
+            }
             Message::ApplyVehicleField(addr, name) => {
                 if let Some(pid) = self.pid {
                     let key = vehicle_key(addr, &name);
                     if let Some(value) = self.parse_key_f32(&key) {
                         match game::write_vehicle_field(pid, addr, &name, value) {
-                            Ok(()) => self.apply_vehicle_reload(addr),
+                            Ok(()) => self.reload_vehicle(addr),
                             Err(e) => self.set_error(e),
                         }
                     } else {
@@ -266,37 +300,59 @@ impl App {
                 }
                 Task::none()
             }
-            Message::ApplyVehicleGears(addr) => {
+            Message::ApplyVehicleGear(addr, index) => {
                 if let Some(pid) = self.pid {
-                    let key = vehicle_gear_key(addr);
-                    let parsed: Option<Vec<f32>> = self
-                        .inputs
-                        .get(&key)
-                        .map(|s| {
-                            s.split(',')
-                                .map(|part| part.trim().parse::<f32>())
-                                .collect::<Result<Vec<_>, _>>()
-                                .ok()
-                        })
-                        .flatten();
-                    match parsed {
-                        Some(values) if !values.is_empty() => {
-                            match game::write_vehicle_gears(pid, addr, &values) {
-                                Ok(()) => self.apply_vehicle_reload(addr),
-                                Err(e) => self.set_error(e),
-                            }
+                    let key = vehicle_gear_key(addr, index);
+                    if let Some(value) = self.parse_key_f32(&key) {
+                        match game::write_vehicle_gear(pid, addr, index, value) {
+                            Ok(()) => self.reload_vehicle(addr),
+                            Err(e) => self.set_error(e),
                         }
-                        _ => self.status = "Enter comma-separated gear speeds.".into(),
+                    } else {
+                        self.status = "Enter a valid gear speed.".into();
+                    }
+                }
+                Task::none()
+            }
+            Message::ScaleWalk(mult) => {
+                if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
+                    match game::write_scaled_walk(pid, g.base, mult) {
+                        Ok(()) => {
+                            self.refresh_game();
+                            self.status = format!("Player movement set to {mult}x stock.");
+                        }
+                        Err(e) => self.set_error(e),
+                    }
+                }
+                Task::none()
+            }
+            Message::ScaleDynamite(mult) => {
+                if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
+                    match game::write_scaled_dynamite(pid, g.base, mult) {
+                        Ok(()) => {
+                            self.refresh_game();
+                            self.status = format!("Dynamite set to {mult}x stock.");
+                        }
+                        Err(e) => self.set_error(e),
+                    }
+                }
+                Task::none()
+            }
+            Message::ScaleVehicle(addr, mult) => {
+                if let Some(pid) = self.pid {
+                    match game::write_scaled_vehicle(pid, addr, mult) {
+                        Ok(()) => self.reload_vehicle(addr),
+                        Err(e) => self.set_error(e),
                     }
                 }
                 Task::none()
             }
             Message::ScanVehicles => {
-                if let Some(pid) = self.pid {
+                if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
                     self.busy = true;
-                    self.status = "Scanning for vehicle configs (this takes a bit)...".into();
+                    self.status = "Scanning for vehicle configs...".into();
                     return Task::perform(
-                        async move { game::scan_vehicles(pid).map_err(|e| format!("{e:#}")) },
+                        async move { game::scan_vehicles(pid, g.base).map_err(|e| format!("{e:#}")) },
                         Message::VehiclesScanned,
                     );
                 }
@@ -312,65 +368,6 @@ impl App {
                         self.load_inputs();
                     }
                     Err(e) => self.set_error(e),
-                }
-                Task::none()
-            }
-            Message::StockBlast => {
-                if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
-                    match game::write_stock_blast(pid, g.base, 1.0) {
-                        Ok(()) => {
-                            self.refresh_game();
-                            self.status = "Explosion stats restored to stock.".into();
-                        }
-                        Err(e) => self.set_error(e),
-                    }
-                }
-                Task::none()
-            }
-            Message::ScaleBlast(mult) => {
-                if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
-                    match game::write_stock_blast(pid, g.base, mult) {
-                        Ok(()) => {
-                            self.refresh_game();
-                            self.status = format!("Explosion stats set to {mult}x stock.");
-                        }
-                        Err(e) => self.set_error(e),
-                    }
-                }
-                Task::none()
-            }
-            Message::StockWalk => {
-                if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
-                    match game::write_stock_walk(pid, g.base, 1.0) {
-                        Ok(()) => {
-                            self.refresh_game();
-                            self.status = "Player movement restored to stock.".into();
-                        }
-                        Err(e) => self.set_error(e),
-                    }
-                }
-                Task::none()
-            }
-            Message::ScaleWalkSpeed(mult) => {
-                if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
-                    if let Some(stock) = game::stock_value(game::STOCK_WALK, "walk_speed") {
-                        match game::write_walk_field(pid, g.base, "walk_speed", stock * mult) {
-                            Ok(()) => {
-                                self.refresh_game();
-                                self.status = format!("Walk speed set to {mult}x stock.");
-                            }
-                            Err(e) => self.set_error(e),
-                        }
-                    }
-                }
-                Task::none()
-            }
-            Message::StockVehicle(addr) => {
-                if let Some(pid) = self.pid {
-                    match game::write_stock_vehicle(pid, addr) {
-                        Ok(()) => self.apply_vehicle_reload(addr),
-                        Err(e) => self.set_error(e),
-                    }
                 }
                 Task::none()
             }
@@ -423,126 +420,154 @@ impl App {
     }
 
     fn money_view(&self) -> Element<'_, Message> {
-        let mut col = column![text("Money").size(22)].spacing(10);
-        if let Some(g) = &self.game {
-            col = col.push(text(format!("Balance: {:.2}", g.money)).size(18));
-            col = col.push(text(format!("Game state: {:#x}   tick: {}", g.base, g.tick)).size(12));
-            col = col.push(
+        let Some(g) = &self.game else {
+            return text("Launch Dirt Town, load into a session, then press Connect.").into();
+        };
+        let money_row = row![
+            text("balance").width(Length::Fixed(LABEL_W)),
+            text(format!("{:.2}", g.money)).width(Length::Fixed(VALUE_W)),
+            text_input("Amount", self.input("money"))
+                .on_input(|v| Message::Input("money".into(), v))
+                .width(Length::Fixed(INPUT_W)),
+            container(
                 row![
-                    text_input("Amount", self.input("money"))
-                        .on_input(|v| Message::Input("money".into(), v))
-                        .width(Length::Fixed(180.0)),
                     button("Set").on_press(Message::ApplyMoney(MoneyOp::Set)),
                     button("Add").on_press(Message::ApplyMoney(MoneyOp::Add)),
                     button("Subtract").on_press(Message::ApplyMoney(MoneyOp::Subtract)),
                 ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-            col = col.push(
-                text("The game stores the balance as a double; adding works on the live value.")
-                    .size(12),
-            );
-        } else {
-            col = col.push(text(
-                "Launch Dirt Town, load into a session, then press Connect.",
-            ));
-        }
-        col.into()
+                .spacing(4)
+            )
+            .width(Length::Fixed(APPLY_W)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let table = column![table_header(), money_row,].spacing(5);
+
+        section(
+            "Money",
+            "Live account balance. Set uses the entered amount; Add and Subtract treat it as a delta.",
+            None,
+            table.into(),
+        )
     }
 
     fn player_view(&self) -> Element<'_, Message> {
-        let mut col = column![text("Player / On Foot").size(22)].spacing(6);
-        if let Some(g) = &self.game {
-            col = col.push(
-                text(format!(
-                    "Avatar config: {:#x}   walk speed {:.2} m/s",
-                    g.base + game::AVATAR_OFF,
-                    g.walk
-                        .iter()
-                        .find(|(n, _)| *n == "walk_speed")
-                        .map(|(_, v)| *v)
-                        .unwrap_or(0.0)
-                ))
-                .size(12),
-            );
-            col = col.push(table_header());
-            for (name, value) in &g.walk {
-                let name = *name;
-                let key = format!("walk.{name}");
-                col = col.push(field_row(
-                    name,
-                    &key,
-                    *value,
-                    self.input(&key),
-                    Message::ApplyWalk(name.to_string()),
-                ));
-            }
-            col = col.push(
-                row![
-                    button("Stock movement").on_press(Message::StockWalk),
-                    button("10x walk speed").on_press(Message::ScaleWalkSpeed(10.0)),
-                ]
-                .spacing(8),
-            );
-        } else {
-            col = col.push(text("Connect to the game first."));
+        let Some(g) = &self.game else {
+            return text("Connect to the game first.").into();
+        };
+        let mut table = column![table_header()].spacing(5);
+        for (name, value) in &g.walk {
+            let name = *name;
+            let key = format!("walk.{name}");
+            table = table.push(field_row(
+                pretty(name),
+                &key,
+                *value,
+                self.input(&key),
+                Message::ApplyWalk(name.to_string()),
+            ));
         }
-        col.into()
+        let jump = g
+            .walk
+            .iter()
+            .find(|(n, _)| *n == "walk_jump_speed")
+            .map(|(_, v)| *v)
+            .unwrap_or(0.0);
+        table = table.push(
+            row![
+                text("jump height (m)").width(Length::Fixed(LABEL_W)),
+                text(fmt_f32(jump * jump / (2.0 * JUMP_G))).width(Length::Fixed(VALUE_W)),
+                text_input("", self.input("jump_height"))
+                    .on_input(|v| Message::Input("jump_height".into(), v))
+                    .width(Length::Fixed(INPUT_W)),
+                container(
+                    button("Apply")
+                        .on_press(Message::ApplyJumpHeight)
+                        .width(Length::Fixed(90.0))
+                )
+                .width(Length::Fixed(APPLY_W)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+
+        let preset = presets(
+            ["1x stock", "2x stock", "5x stock", "10x stock"],
+            [
+                Message::ScaleWalk(1.0),
+                Message::ScaleWalk(2.0),
+                Message::ScaleWalk(5.0),
+                Message::ScaleWalk(10.0),
+            ],
+        );
+        section(
+            "Player / on foot",
+            "Movement, jump and climbing. Presets scale stock performance; 1x restores stock.",
+            Some(preset),
+            table.into(),
+        )
     }
 
     fn dynamite_view(&self) -> Element<'_, Message> {
-        let mut col = column![text("Dynamite / Explosions").size(22)].spacing(6);
-        if let Some(g) = &self.game {
-            col = col.push(
-                row![
-                    text("max placed charges").width(Length::Fixed(180.0)),
-                    text(g.max_charges.to_string()).width(Length::Fixed(100.0)),
-                    text_input("100", self.input("charges"))
-                        .on_input(|v| Message::Input("charges".into(), v))
-                        .width(Length::Fixed(140.0)),
-                    button("Apply")
-                        .on_press(Message::ApplyCharges)
-                        .width(Length::Fixed(70.0)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-            col = col.push(table_header());
-            for (name, value) in &g.blast {
-                let name = *name;
-                let key = format!("blast.{name}");
-                col = col.push(field_row(
-                    name,
-                    &key,
-                    *value,
-                    self.input(&key),
-                    Message::ApplyBlast(name.to_string()),
-                ));
-            }
-            col = col.push(
-                row![
-                    button("Stock").on_press(Message::StockBlast),
-                    button("2x").on_press(Message::ScaleBlast(2.0)),
-                    button("10x").on_press(Message::ScaleBlast(10.0)),
-                ]
-                .spacing(8),
-            );
-        } else {
-            col = col.push(text("Connect to the game first."));
+        let Some(g) = &self.game else {
+            return text("Connect to the game first.").into();
+        };
+        let charges_row = row![
+            text("max placed charges").width(Length::Fixed(LABEL_W)),
+            text(g.max_charges.to_string()).width(Length::Fixed(VALUE_W)),
+            text_input("", self.input("charges"))
+                .on_input(|v| Message::Input("charges".into(), v))
+                .width(Length::Fixed(INPUT_W)),
+            container(
+                button("Apply")
+                    .on_press(Message::ApplyCharges)
+                    .width(Length::Fixed(90.0))
+            )
+            .width(Length::Fixed(APPLY_W)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        let mut table = column![table_header(), charges_row].spacing(5);
+        for (name, value) in &g.blast {
+            let name = *name;
+            let key = format!("blast.{name}");
+            table = table.push(field_row(
+                pretty(name),
+                &key,
+                *value,
+                self.input(&key),
+                Message::ApplyBlast(name.to_string()),
+            ));
         }
-        col.into()
+        let preset = presets(
+            ["1x stock", "2x stock", "5x stock", "10x stock"],
+            [
+                Message::ScaleDynamite(1.0),
+                Message::ScaleDynamite(2.0),
+                Message::ScaleDynamite(5.0),
+                Message::ScaleDynamite(10.0),
+            ],
+        );
+        section(
+            "Dynamite / explosions",
+            "Placed charges and blast behaviour. Presets scale stock values; 1x also restores the charge count.",
+            Some(preset),
+            table.into(),
+        )
     }
 
     fn vehicles_view(&self) -> Element<'_, Message> {
-        let mut col = column![text("Vehicles").size(22)].spacing(8);
-        col = col.push(
+        let mut col = column![
+            text("Vehicles").size(22),
             text(
-                "Scans writable memory for the mapped vehicle config layout (dirtbike). \
-                 Every matching config gets its own editable card.",
+                "Every live machine config matching a mapped profile. Presets scale stock \
+                 performance; 1x also restores stock mass."
             )
             .size(12),
-        );
+        ]
+        .spacing(8);
         let scan = if self.busy {
             button(text("Scanning..."))
         } else {
@@ -553,41 +578,76 @@ impl App {
             col = col.push(text("No vehicle configs loaded yet."));
         }
         for v in &self.vehicles {
-            let mut card =
-                column![text(format!("Vehicle config @ {:#x}", v.addr)).size(18),].spacing(5);
-            card = card.push(table_header());
+            let mut table = column![table_header()].spacing(5);
             for (name, value) in &v.fields {
                 let name = *name;
                 let key = vehicle_key(v.addr, name);
-                card = card.push(field_row(
-                    name,
+                table = table.push(field_row(
+                    pretty(name),
                     &key,
                     *value,
                     self.input(&key),
                     Message::ApplyVehicleField(v.addr, name.to_string()),
                 ));
             }
-            let gear_key = vehicle_gear_key(v.addr);
-            card = card.push(
-                row![
-                    text("gear speeds").width(Length::Fixed(180.0)),
-                    text_input("11, 15, 19.5, ...", self.input(&gear_key))
-                        .on_input({
-                            let key = gear_key.clone();
-                            move |v| Message::Input(key.clone(), v)
-                        })
-                        .width(Length::Fixed(360.0)),
-                    button("Apply gears").on_press(Message::ApplyVehicleGears(v.addr)),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
+            for (i, value) in v.gears.iter().enumerate() {
+                let key = vehicle_gear_key(v.addr, i);
+                table = table.push(field_row(
+                    format!("gear {}", i + 1),
+                    &key,
+                    *value,
+                    self.input(&key),
+                    Message::ApplyVehicleGear(v.addr, i),
+                ));
+            }
+            let preset = presets(
+                ["1x stock", "2x stock", "5x stock", "10x stock"],
+                [
+                    Message::ScaleVehicle(v.addr, 1.0),
+                    Message::ScaleVehicle(v.addr, 2.0),
+                    Message::ScaleVehicle(v.addr, 5.0),
+                    Message::ScaleVehicle(v.addr, 10.0),
+                ],
             );
-            card = card
-                .push(button("Reset to dirtbike stock").on_press(Message::StockVehicle(v.addr)));
-            col = col.push(container(card).padding(12).width(Length::Fill));
+            let title = format!("Vehicle config @ {:#x}", v.addr);
+            col = col.push(section(
+                title,
+                "Dirtbike profile. Every value is editable individually below.",
+                Some(preset),
+                table.into(),
+            ));
         }
         col.into()
     }
+}
+
+fn section<'a>(
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    preset: Option<Element<'a, Message>>,
+    table: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let mut col = column![text(title.into()).size(22), text(subtitle.into()).size(12)].spacing(8);
+    if let Some(preset) = preset {
+        col = col.push(preset);
+    }
+    col = col.push(table);
+    container(col).padding(12).width(Length::Fill).into()
+}
+
+fn presets(labels: [&'static str; 4], messages: [Message; 4]) -> Element<'static, Message> {
+    let [l1, l2, l3, l4] = labels;
+    let [m1, m2, m3, m4] = messages;
+    row![
+        text("Presets").size(13).width(Length::Fixed(LABEL_W)),
+        button(l1).on_press(m1),
+        button(l2).on_press(m2),
+        button(l3).on_press(m3),
+        button(l4).on_press(m4),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
 }
 
 fn section_button(label: &str, section: Section, current: Section) -> Element<'_, Message> {
@@ -603,17 +663,17 @@ fn section_button(label: &str, section: Section, current: Section) -> Element<'_
 
 fn table_header() -> Element<'static, Message> {
     row![
-        text("Stat").size(13).width(Length::Fixed(180.0)),
-        text("Current").size(13).width(Length::Fixed(100.0)),
-        text("New value").size(13).width(Length::Fixed(140.0)),
-        text("Apply").size(13).width(Length::Fixed(70.0)),
+        text("Stat").size(13).width(Length::Fixed(LABEL_W)),
+        text("Current").size(13).width(Length::Fixed(VALUE_W)),
+        text("New value").size(13).width(Length::Fixed(INPUT_W)),
+        text("Apply").size(13).width(Length::Fixed(APPLY_W)),
     ]
     .spacing(8)
     .into()
 }
 
 fn field_row<'a>(
-    label: &'a str,
+    label: String,
     key: &str,
     current: f32,
     input: &'a str,
@@ -621,12 +681,13 @@ fn field_row<'a>(
 ) -> Element<'a, Message> {
     let key = key.to_string();
     row![
-        text(label).width(Length::Fixed(180.0)),
-        text(fmt_f32(current)).width(Length::Fixed(100.0)),
+        text(label).width(Length::Fixed(LABEL_W)),
+        text(fmt_f32(current)).width(Length::Fixed(VALUE_W)),
         text_input("", input)
             .on_input(move |v| Message::Input(key.clone(), v))
-            .width(Length::Fixed(140.0)),
-        button("Apply").on_press(apply).width(Length::Fixed(70.0)),
+            .width(Length::Fixed(INPUT_W)),
+        container(button("Apply").on_press(apply).width(Length::Fixed(90.0)))
+            .width(Length::Fixed(APPLY_W)),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
@@ -637,8 +698,35 @@ fn vehicle_key(addr: u64, name: &str) -> String {
     format!("veh.{addr:x}.{name}")
 }
 
-fn vehicle_gear_key(addr: u64) -> String {
-    format!("veh.{addr:x}.gears")
+fn vehicle_gear_key(addr: u64, index: usize) -> String {
+    format!("veh.{addr:x}.gear_{index}")
+}
+
+fn pretty(name: &str) -> String {
+    match name {
+        "walk_speed" => "walk speed".into(),
+        "walk_acceleration" => "acceleration".into(),
+        "walk_run" => "run".into(),
+        "walk_sprint" => "sprint".into(),
+        "walk_turn_rate_deg" => "turn rate (deg/s)".into(),
+        "walk_turn_half_life_s" => "turn smoothing (s)".into(),
+        "walk_face_motion_ms" => "face motion (ms)".into(),
+        "walk_jump_speed" => "jump speed".into(),
+        "climb_side_speed" => "climb speed".into(),
+        "climb_down_share" => "climb down share".into(),
+        "climb_side_blend_s" => "climb blend (s)".into(),
+        "climb_steep_half_life_s" => "climb steep smoothing".into(),
+        "climb_standoff_half_life_s" => "climb standoff smoothing".into(),
+        "climb_cling_cone_deg" => "cling cone (deg)".into(),
+        "climb_landing_back_m" => "climb landing back (m)".into(),
+        "climb_landing_edge_m" => "climb landing edge (m)".into(),
+        "capsule_height" => "capsule height".into(),
+        "capsule_radius" => "capsule radius".into(),
+        "capsule_depth" => "capsule depth".into(),
+        "capsule_step_up" => "step up".into(),
+        "capsule_pass_rock_m" => "pass rock (m)".into(),
+        _ => name.replace('_', " "),
+    }
 }
 
 fn fmt_f32(v: f32) -> String {

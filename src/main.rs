@@ -29,7 +29,7 @@ fn diagnose(scan_vehicles: bool) -> iced::Result {
                 println!("walk {name}: {value}");
             }
             if scan_vehicles {
-                match game::scan_vehicles(connected.pid) {
+                match game::scan_vehicles(connected.pid, connected.game.base) {
                     Ok(vehicles) => {
                         println!("vehicles found: {}", vehicles.len());
                         for v in &vehicles {

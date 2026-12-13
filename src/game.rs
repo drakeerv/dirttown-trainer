@@ -164,6 +164,38 @@ pub const WALK_FIELDS: &[FieldDef] = &[
         offset: 0x28,
     },
     FieldDef {
+        name: "climb_side_speed",
+        offset: 0xCF4,
+    },
+    FieldDef {
+        name: "climb_down_share",
+        offset: 0xCF0,
+    },
+    FieldDef {
+        name: "climb_side_blend_s",
+        offset: 0xCF8,
+    },
+    FieldDef {
+        name: "climb_steep_half_life_s",
+        offset: 0xD04,
+    },
+    FieldDef {
+        name: "climb_standoff_half_life_s",
+        offset: 0xD08,
+    },
+    FieldDef {
+        name: "climb_cling_cone_deg",
+        offset: 0xD0C,
+    },
+    FieldDef {
+        name: "climb_landing_back_m",
+        offset: 0xD10,
+    },
+    FieldDef {
+        name: "climb_landing_edge_m",
+        offset: 0xD14,
+    },
+    FieldDef {
         name: "capsule_height",
         offset: 0x04,
     },
@@ -298,6 +330,14 @@ pub const STOCK_WALK: &[(&str, f32)] = &[
     ("walk_turn_half_life_s", 0.08),
     ("walk_face_motion_ms", 1.0),
     ("walk_jump_speed", 4.2),
+    ("climb_side_speed", 0.3),
+    ("climb_down_share", 0.8),
+    ("climb_side_blend_s", 0.25),
+    ("climb_steep_half_life_s", 0.1),
+    ("climb_standoff_half_life_s", 0.05),
+    ("climb_cling_cone_deg", 60.0),
+    ("climb_landing_back_m", 0.25),
+    ("climb_landing_edge_m", 0.1),
     ("capsule_height", 1.8),
     ("capsule_radius", 0.3),
     ("capsule_depth", 0.3),
@@ -488,7 +528,7 @@ fn valid_base(pid: u32, base: u64, saved: Option<f64>) -> bool {
         return false;
     }
     if let Some(saved) = saved {
-        if money < saved - 5000.0 || money > saved + 1_000_000.0 {
+        if money < saved - 1_000_000.0 || money > saved + 100_000_000.0 {
             return false;
         }
     }
@@ -645,11 +685,36 @@ pub fn write_stock_blast(pid: u32, base: u64, mult: f32) -> Result<()> {
     Ok(())
 }
 
-pub fn write_stock_walk(pid: u32, base: u64, mult: f32) -> Result<()> {
-    for (name, value) in STOCK_WALK {
-        write_walk_field(pid, base, name, value * mult)?;
+pub const WALK_PRESET_FIELDS: &[&str] = &[
+    "walk_speed",
+    "walk_acceleration",
+    "walk_run",
+    "walk_sprint",
+    "walk_turn_rate_deg",
+    "walk_jump_speed",
+    "climb_side_speed",
+];
+
+pub fn write_scaled_walk(pid: u32, base: u64, mult: f32) -> Result<()> {
+    if (mult - 1.0).abs() < 1e-6 {
+        for (name, value) in STOCK_WALK {
+            write_walk_field(pid, base, name, *value)?;
+        }
+    } else {
+        for name in WALK_PRESET_FIELDS {
+            let Some(stock) = stock_value(STOCK_WALK, name) else {
+                continue;
+            };
+            write_walk_field(pid, base, name, stock * mult)?;
+        }
     }
     Ok(())
+}
+
+pub fn write_scaled_dynamite(pid: u32, base: u64, mult: f32) -> Result<()> {
+    write_stock_blast(pid, base, mult)?;
+    let charges = (3.0 * mult).round().clamp(1.0, 1_000_000.0) as i32;
+    write_i32(pid, base + MAX_CHARGES_OFF, charges)
 }
 
 pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
@@ -711,8 +776,12 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
     })
 }
 
-pub fn scan_vehicles(pid: u32) -> Result<Vec<VehicleInfo>> {
+pub fn scan_vehicles(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
     let regions = memory::writable_regions(pid)?;
+    let fast = scan_vehicle_pointers(pid, base, &regions);
+    if !fast.is_empty() {
+        return Ok(sort_vehicles(fast));
+    }
     let mut found: Vec<VehicleInfo> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     const CHUNK: usize = 16 * 1024 * 1024;
@@ -742,6 +811,10 @@ pub fn scan_vehicles(pid: u32) -> Result<Vec<VehicleInfo>> {
             pos += n as u64;
         }
     }
+    Ok(sort_vehicles(found))
+}
+
+fn sort_vehicles(mut found: Vec<VehicleInfo>) -> Vec<VehicleInfo> {
     found.sort_by(|a, b| {
         let pa = a
             .fields
@@ -757,7 +830,50 @@ pub fn scan_vehicles(pid: u32) -> Result<Vec<VehicleInfo>> {
             .unwrap_or(0.0);
         pb.partial_cmp(&pa).unwrap_or(std::cmp::Ordering::Equal)
     });
-    Ok(found)
+    found
+}
+
+/// Fast path: the live machine registry holds pointers to the class configs near
+/// the game-state object. Scanning those few MiB for config pointers avoids a
+/// 4+ GiB signature scan.
+fn scan_vehicle_pointers(pid: u32, base: u64, regions: &[(u64, u64)]) -> Vec<VehicleInfo> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let low: Vec<(u64, u64)> = regions
+        .iter()
+        .copied()
+        .filter(|(s, e)| *s < 0x1000_0000 || (*s <= base && base < *e))
+        .collect();
+    const CHUNK: usize = 8 * 1024 * 1024;
+    for (start, end) in low {
+        let mut pos = start;
+        while pos < end {
+            let n = ((end - pos) as usize).min(CHUNK);
+            let Ok(data) = memory::read(pid, pos, n) else {
+                break;
+            };
+            for (i, chunk) in data.chunks_exact(8).enumerate() {
+                let ptr = u64::from_le_bytes([
+                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+                ]);
+                if ptr < 0x10000 || ptr > 0x0000_7FFF_FFFF_FFFF {
+                    continue;
+                }
+                if !regions.iter().any(|(s, e)| *s <= ptr && ptr < *e) {
+                    continue;
+                }
+                if !seen.insert(ptr) {
+                    continue;
+                }
+                if let Ok(info) = read_vehicle(pid, ptr) {
+                    found.push(info);
+                }
+                let _ = i;
+            }
+            pos += n as u64;
+        }
+    }
+    found
 }
 
 fn collect_candidate(
@@ -797,9 +913,52 @@ pub fn write_vehicle_gears(pid: u32, addr: u64, gears: &[f32]) -> Result<()> {
     memory::write(pid, info.gear_begin, &bytes)
 }
 
-pub fn write_stock_vehicle(pid: u32, addr: u64) -> Result<()> {
-    for (name, value) in STOCK_BIKE {
-        write_vehicle_field(pid, addr, name, *value)?;
+pub fn write_vehicle_gear(pid: u32, addr: u64, index: usize, value: f32) -> Result<()> {
+    let info = read_vehicle(pid, addr)?;
+    if index >= info.gears.len() {
+        bail!("gear index out of range");
     }
-    write_vehicle_gears(pid, addr, STOCK_BIKE_GEARS)
+    let mut gears = info.gears.clone();
+    gears[index] = value;
+    write_vehicle_gears(pid, addr, &gears)
+}
+
+pub fn write_scaled_vehicle(pid: u32, addr: u64, mult: f32) -> Result<()> {
+    let stock = |name: &str| stock_value(STOCK_BIKE, name).unwrap_or(0.0);
+    if (mult - 1.0).abs() < 1e-6 {
+        for (name, value) in STOCK_BIKE {
+            write_vehicle_field(pid, addr, name, *value)?;
+        }
+    } else {
+        for name in [
+            "power",
+            "thrust",
+            "brake",
+            "engine_brake",
+            "hold_dv",
+            "catch_friction",
+            "crash_land",
+            "crash_friction",
+        ] {
+            write_vehicle_field(pid, addr, name, stock(name) * mult)?;
+        }
+        write_vehicle_field(pid, addr, "cd_area", (stock("cd_area") / mult).max(0.01))?;
+        write_vehicle_field(
+            pid,
+            addr,
+            "upturn_deg",
+            (stock("upturn_deg") * mult).min(89.0),
+        )?;
+        write_vehicle_field(
+            pid,
+            addr,
+            "bear_cone_deg",
+            (stock("bear_cone_deg") * mult).min(89.0),
+        )?;
+    }
+    let gears: Vec<f32> = STOCK_BIKE_GEARS
+        .iter()
+        .map(|g| (g * mult).min(500.0))
+        .collect();
+    write_vehicle_gears(pid, addr, &gears)
 }

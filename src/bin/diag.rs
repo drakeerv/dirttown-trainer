@@ -36,7 +36,7 @@ fn main() {
                 println!("walk {name}: {value}");
             }
             if scan {
-                match game::scan_vehicles(connected.pid) {
+                match game::scan_vehicles(connected.pid, connected.game.base) {
                     Ok(vehicles) => {
                         println!("vehicles found: {}", vehicles.len());
                         for v in &vehicles {
