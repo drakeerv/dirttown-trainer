@@ -669,20 +669,6 @@ fn scan_for_money(pid: u32, regions: &[(u64, u64)], expected: f64, tolerance: f6
     None
 }
 
-/// Locate the game state by an expected account balance. Useful when the log
-/// tick cannot be read (for example when the trainer is elevated under another
-/// Windows account).
-pub fn locate_by_money(pid: u32, expected: f64) -> Result<u64> {
-    let tolerance = (expected.abs() * 0.05).max(5.0);
-    let regions = ordered_regions(pid)?;
-    if let Some(base) = scan_for_money(pid, &regions, expected, tolerance) {
-        return Ok(base);
-    }
-    bail!(
-        "could not find the game state for balance {expected:.2}; enter your current in-game balance"
-    )
-}
-
 pub fn locate(pid: u32) -> Result<u64> {
     let saved = owned_credits();
     let regions = ordered_regions(pid)?;
@@ -707,21 +693,12 @@ pub fn locate(pid: u32) -> Result<u64> {
             return Ok(base);
         }
     }
-    bail!(
-        "could not find the game-state object; be in a running session, or enter your current balance and use Locate by balance"
-    )
+    bail!("could not find the game-state object; be in a running session and try again")
 }
 
 pub fn connect() -> Result<Connected> {
     let pid = memory::find_pid()?;
     let base = locate(pid)?;
-    let game = read_game(pid, base)?;
-    Ok(Connected { pid, game })
-}
-
-pub fn connect_by_money(expected: f64) -> Result<Connected> {
-    let pid = memory::find_pid()?;
-    let base = locate_by_money(pid, expected)?;
     let game = read_game(pid, base)?;
     Ok(Connected { pid, game })
 }
@@ -874,14 +851,14 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
     // Broad ranges that accept real user modifications (including extreme
     // values like a 100000 gear) while still rejecting random memory.
     let v = |name: &str| get(name);
-    if !(v("mass") > 0.0 && v("mass") <= 10_000_000.0)
-        || !(v("wheelbase") > 0.0 && v("wheelbase") <= 100.0)
-        || !(v("thrust") >= 0.0 && v("thrust") <= 1e9)
-        || !(v("brake") >= 0.0 && v("brake") <= 1e9)
-        || !(v("power") >= 0.0 && v("power") <= 1e9)
-        || !(v("cd_area") >= 0.0 && v("cd_area") <= 1e5)
-        || !(v("limit_speed") >= 0.0 && v("limit_speed") <= 1e5)
-        || !(v("rider_mass") >= 0.0 && v("rider_mass") <= 1e6)
+    if !(v("mass") > 0.01 && v("mass") <= 10_000_000.0)
+        || !(v("wheelbase") > 0.1 && v("wheelbase") <= 100.0)
+        || !(v("thrust") > 0.01 && v("thrust") <= 1e9)
+        || !(v("brake") > 0.01 && v("brake") <= 1e9)
+        || !(v("power") > 0.01 && v("power") <= 1e9)
+        || !(v("cd_area") > 0.0001 && v("cd_area") <= 1e5)
+        || !(v("limit_speed") > 0.01 && v("limit_speed") <= 1e5)
+        || !(v("rider_mass") > 0.01 && v("rider_mass") <= 1e6)
         || !(v("upturn_deg") >= 0.0 && v("upturn_deg") <= 360.0)
         || !(v("bear_cone_deg") >= 0.0 && v("bear_cone_deg") <= 360.0)
         || !(v("crash_land") >= 0.0 && v("crash_land") <= 1e9)
@@ -908,7 +885,7 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
         .collect();
     if gears
         .iter()
-        .any(|g| !g.is_finite() || *g <= 0.0 || *g > 1e9)
+        .any(|g| !g.is_finite() || *g <= 0.1 || *g > 1e9)
     {
         bail!("vehicle gear values invalid");
     }

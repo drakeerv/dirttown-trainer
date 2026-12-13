@@ -30,7 +30,6 @@ pub enum MoneyOp {
 #[derive(Debug, Clone)]
 pub enum Message {
     Connect,
-    ConnectByMoney,
     Connected(Result<Connected, String>),
     Refresh,
     Select(Section),
@@ -150,25 +149,6 @@ impl App {
                 self.status = "Scanning for Dirt Town...".into();
                 Task::perform(
                     async { game::connect().map_err(|e| format!("{e:#}")) },
-                    Message::Connected,
-                )
-            }
-            Message::ConnectByMoney => {
-                if self.busy {
-                    return Task::none();
-                }
-                let Some(expected) = self
-                    .inputs
-                    .get("connect_money")
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-                else {
-                    self.status = "Enter your current in-game balance first.".into();
-                    return Task::none();
-                };
-                self.busy = true;
-                self.status = format!("Searching for balance {expected:.2}...");
-                Task::perform(
-                    async move { game::connect_by_money(expected).map_err(|e| format!("{e:#}")) },
                     Message::Connected,
                 )
             }
@@ -456,23 +436,10 @@ impl App {
 
     fn money_view(&self) -> Element<'_, Message> {
         let Some(g) = &self.game else {
-            let hint = row![
-                text_input("Current in-game balance", self.input("connect_money"))
-                    .on_input(|v| Message::Input("connect_money".into(), v))
-                    .width(Length::Fixed(220.0)),
-                button("Locate by balance").on_press(Message::ConnectByMoney),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
             return container(
                 column![
                     text("Money").size(22),
                     text("Launch Dirt Town, load into a session, then press Connect.").size(12),
-                    hint,
-                    text(
-                        "If Connect cannot read the game log, enter your current balance here.                          This also works when the trainer is elevated under a different Windows account."
-                    )
-                    .size(12),
                 ]
                 .spacing(8),
             )

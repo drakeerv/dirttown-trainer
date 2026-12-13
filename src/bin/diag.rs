@@ -10,13 +10,6 @@ fn main() {
     let fast_only = args.iter().any(|a| a == "--fast");
     let deep_only = args.iter().any(|a| a == "--deep");
     let write_test = args.iter().any(|a| a == "--write-test");
-    let mut money: Option<f64> = None;
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        if arg == "--money" {
-            money = it.next().and_then(|v| v.parse::<f64>().ok());
-        }
-    }
 
     println!("=== diagnostics ===");
     for line in game::debug_info() {
@@ -25,10 +18,7 @@ fn main() {
     println!("===================");
 
     let started = std::time::Instant::now();
-    let result = match money {
-        Some(expected) => game::connect_by_money(expected),
-        None => game::connect(),
-    };
+    let result = game::connect();
     let connect_ms = started.elapsed().as_millis();
     match result {
         Ok(connected) => {

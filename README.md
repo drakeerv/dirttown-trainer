@@ -43,9 +43,7 @@ If **Connect** cannot find the running game:
 2. Run `dirttown-trainer-diag-windows-x86_64.exe` from PowerShell. It prints the matching processes,
    every data directory it checked, the newest log tick and the last `owned.toml` balance. Share that output
    in a GitHub issue if it still fails.
-3. On the Money tab, enter your current in-game balance and press **Locate by balance**. This does not use
-   the game log and works even when the trainer runs elevated under a different Windows account.
-4. Try running the trainer without administrator rights first when Steam and the game run as the same user.
+3. Try running the trainer without administrator rights first when Steam and the game run as the same user.
 
 ### Notes
 
