@@ -535,6 +535,15 @@ pub fn owned_credits() -> Option<f64> {
     None
 }
 
+/// Small heap regions first. The game-state object is a normal heap
+/// allocation, so this normally finds it in the first few MiB instead of
+/// walking every large GPU or asset mapping.
+fn ordered_regions(pid: u32) -> Result<Vec<(u64, u64)>> {
+    let mut regions = memory::writable_regions(pid)?;
+    regions.sort_by_key(|(start, end)| (end - start, *start));
+    Ok(regions)
+}
+
 fn valid_base(pid: u32, base: u64, saved: Option<f64>) -> bool {
     if base < 0x10000 {
         return false;
@@ -601,7 +610,6 @@ fn scan_for_base(
     tmax: u32,
     saved: Option<f64>,
 ) -> Option<u64> {
-    let mut best: Option<(u32, u64)> = None;
     const CHUNK: usize = 8 * 1024 * 1024;
     for &(start, end) in regions {
         let mut pos = start;
@@ -620,18 +628,17 @@ fn scan_for_base(
                     continue;
                 }
                 let base = addr - TICK_OFF;
-                if valid_base(pid, base, saved) && best.is_none_or(|(t, _)| value > t) {
-                    best = Some((value, base));
+                if valid_base(pid, base, saved) {
+                    return Some(base);
                 }
             }
             pos += n as u64;
         }
     }
-    best.map(|(_, base)| base)
+    None
 }
 
 fn scan_for_money(pid: u32, regions: &[(u64, u64)], expected: f64, tolerance: f64) -> Option<u64> {
-    let mut best: Option<(u32, u64)> = None;
     const CHUNK: usize = 8 * 1024 * 1024;
     for &(start, end) in regions {
         let mut pos = start;
@@ -652,17 +659,14 @@ fn scan_for_money(pid: u32, regions: &[(u64, u64)], expected: f64, tolerance: f6
                     continue;
                 }
                 let base = addr - CRED_OFF;
-                if valid_base(pid, base, None) {
-                    let tick = read_u32(pid, base + TICK_OFF).unwrap_or(0);
-                    if best.is_none_or(|(t, _)| tick > t) {
-                        best = Some((tick, base));
-                    }
+                if valid_base(pid, base, Some(expected)) {
+                    return Some(base);
                 }
             }
             pos += n as u64;
         }
     }
-    best.map(|(_, base)| base)
+    None
 }
 
 /// Locate the game state by an expected account balance. Useful when the log
@@ -670,35 +674,36 @@ fn scan_for_money(pid: u32, regions: &[(u64, u64)], expected: f64, tolerance: f6
 /// Windows account).
 pub fn locate_by_money(pid: u32, expected: f64) -> Result<u64> {
     let tolerance = (expected.abs() * 0.05).max(5.0);
-    let mut regions = memory::writable_regions(pid)?;
-    let (low, rest): (Vec<_>, Vec<_>) = regions.drain(..).partition(|(s, _)| *s < 0x1000_0000);
-    if let Some(base) = scan_for_money(pid, &low, expected, tolerance) {
-        return Ok(base);
-    }
-    if let Some(base) = scan_for_money(pid, &rest, expected, tolerance) {
+    let regions = ordered_regions(pid)?;
+    if let Some(base) = scan_for_money(pid, &regions, expected, tolerance) {
         return Ok(base);
     }
     bail!(
-        "could not find the game state for balance {expected:.2}; enter your exact in-game balance"
+        "could not find the game state for balance {expected:.2}; enter your current in-game balance"
     )
 }
 
 pub fn locate(pid: u32) -> Result<u64> {
     let saved = owned_credits();
+    let regions = ordered_regions(pid)?;
+
+    // The newest log tick is normally one or two minutes old. The narrow range
+    // finds the state in the first small heap region instead of walking every
+    // large mapping. The balance check rejects stale or unrelated ticks.
     if let Some(tick) = latest_tick() {
-        let mut regions = memory::writable_regions(pid)?;
-        let (low, rest): (Vec<_>, Vec<_>) = regions.drain(..).partition(|(s, _)| *s < 0x1000_0000);
-        let tmin = tick.saturating_sub(5000);
-        let tmax = tick.saturating_add(500_000);
-        if let Some(base) = scan_for_base(pid, &low, tmin, tmax, saved) {
-            return Ok(base);
-        }
-        if let Some(base) = scan_for_base(pid, &rest, tmin, tmax, saved) {
+        let tmin = tick.saturating_sub(600);
+        let tmax = tick.saturating_add(36_000);
+        if let Some(base) = scan_for_base(pid, &regions, tmin, tmax, saved) {
             return Ok(base);
         }
     }
+
+    // Fallback for a brand-new session whose log is still empty or buffered.
+    // This returns on the first structurally valid state, so the small heap
+    // regions at the front of the list are enough in practice.
     if let Some(saved) = saved {
-        if let Ok(base) = locate_by_money(pid, saved) {
+        let tolerance = (saved.abs() * 0.05).max(5.0);
+        if let Some(base) = scan_for_money(pid, &regions, saved, tolerance) {
             return Ok(base);
         }
     }

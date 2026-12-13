@@ -24,12 +24,15 @@ fn main() {
     }
     println!("===================");
 
+    let started = std::time::Instant::now();
     let result = match money {
         Some(expected) => game::connect_by_money(expected),
         None => game::connect(),
     };
+    let connect_ms = started.elapsed().as_millis();
     match result {
         Ok(connected) => {
+            println!("connect ms: {connect_ms}");
             println!("pid: {}", connected.pid);
             println!("game state: {:#x}", connected.game.base);
             println!("money: {:.2}", connected.game.money);
@@ -56,6 +59,7 @@ fn main() {
                 println!("walk {name}: {value}");
             }
             if scan {
+                let started = std::time::Instant::now();
                 let result = if fast_only {
                     game::scan_vehicles_fast(connected.pid, connected.game.base)
                 } else if deep_only {
@@ -63,6 +67,8 @@ fn main() {
                 } else {
                     game::scan_vehicles(connected.pid, connected.game.base)
                 };
+                let scan_ms = started.elapsed().as_millis();
+                println!("vehicle scan ms: {scan_ms}");
                 match result {
                     Ok(vehicles) => {
                         println!("vehicles found: {}", vehicles.len());
