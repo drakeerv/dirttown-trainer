@@ -1,0 +1,805 @@
+//! Dirt Town process discovery and stat read/write logic.
+
+use crate::memory;
+use anyhow::{bail, Context, Result};
+use std::fs;
+use std::path::PathBuf;
+
+pub const CRED_OFF: u64 = 0x11648;
+pub const TICK_OFF: u64 = 0x173A4;
+pub const VEC_OFF: u64 = 0x5EE8;
+pub const PLAYER_SIZE: u64 = 0x1E0;
+pub const BLAST_OFF: u64 = 0x5B48;
+pub const MAX_CHARGES_OFF: u64 = 0x117B8;
+pub const AVATAR_OFF: u64 = 0x138A0;
+
+#[derive(Clone, Copy)]
+pub struct FieldDef {
+    pub name: &'static str,
+    pub offset: u64,
+}
+
+pub const BLAST_FIELDS: &[FieldDef] = &[
+    FieldDef {
+        name: "radius",
+        offset: 0x00,
+    },
+    FieldDef {
+        name: "throw_speed",
+        offset: 0x04,
+    },
+    FieldDef {
+        name: "gravel_share",
+        offset: 0x08,
+    },
+    FieldDef {
+        name: "min_volume",
+        offset: 0x0C,
+    },
+    FieldDef {
+        name: "piece_volume",
+        offset: 0x10,
+    },
+    FieldDef {
+        name: "charge_bias",
+        offset: 0x14,
+    },
+    FieldDef {
+        name: "size_spread",
+        offset: 0x18,
+    },
+    FieldDef {
+        name: "joint_spread_deg",
+        offset: 0x20,
+    },
+    FieldDef {
+        name: "throw_mass",
+        offset: 0x24,
+    },
+    FieldDef {
+        name: "crater_radius",
+        offset: 0x2C,
+    },
+    FieldDef {
+        name: "crater_depth",
+        offset: 0x30,
+    },
+    FieldDef {
+        name: "crater_profile",
+        offset: 0x34,
+    },
+    FieldDef {
+        name: "crater_rough",
+        offset: 0x38,
+    },
+    FieldDef {
+        name: "crater_budget",
+        offset: 0x3C,
+    },
+    FieldDef {
+        name: "land_near",
+        offset: 0x40,
+    },
+    FieldDef {
+        name: "land_far",
+        offset: 0x44,
+    },
+    FieldDef {
+        name: "land_clear",
+        offset: 0x48,
+    },
+    FieldDef {
+        name: "launch_max",
+        offset: 0x4C,
+    },
+    FieldDef {
+        name: "release_speed",
+        offset: 0x50,
+    },
+    FieldDef {
+        name: "spray_up",
+        offset: 0x58,
+    },
+    FieldDef {
+        name: "spray_out",
+        offset: 0x5C,
+    },
+    FieldDef {
+        name: "apron_m",
+        offset: 0x60,
+    },
+    FieldDef {
+        name: "soil_radius",
+        offset: 0x64,
+    },
+    FieldDef {
+        name: "soil_depth",
+        offset: 0x68,
+    },
+    FieldDef {
+        name: "soil_reach",
+        offset: 0x6C,
+    },
+    FieldDef {
+        name: "rock_soil_radius",
+        offset: 0x70,
+    },
+    FieldDef {
+        name: "rock_soil_depth",
+        offset: 0x74,
+    },
+];
+
+pub const WALK_FIELDS: &[FieldDef] = &[
+    FieldDef {
+        name: "walk_speed",
+        offset: 0x0C,
+    },
+    FieldDef {
+        name: "walk_acceleration",
+        offset: 0x10,
+    },
+    FieldDef {
+        name: "walk_run",
+        offset: 0x14,
+    },
+    FieldDef {
+        name: "walk_sprint",
+        offset: 0x18,
+    },
+    FieldDef {
+        name: "walk_turn_rate_deg",
+        offset: 0x1C,
+    },
+    FieldDef {
+        name: "walk_turn_half_life_s",
+        offset: 0x20,
+    },
+    FieldDef {
+        name: "walk_face_motion_ms",
+        offset: 0x24,
+    },
+    FieldDef {
+        name: "walk_jump_speed",
+        offset: 0x28,
+    },
+    FieldDef {
+        name: "capsule_height",
+        offset: 0x04,
+    },
+    FieldDef {
+        name: "capsule_radius",
+        offset: 0x00,
+    },
+    FieldDef {
+        name: "capsule_depth",
+        offset: 0x08,
+    },
+    FieldDef {
+        name: "capsule_step_up",
+        offset: 0x2C,
+    },
+    FieldDef {
+        name: "capsule_pass_rock_m",
+        offset: 0x30,
+    },
+];
+
+pub const BIKE_FIELDS: &[FieldDef] = &[
+    FieldDef {
+        name: "mass",
+        offset: 0x350,
+    },
+    FieldDef {
+        name: "wheelbase",
+        offset: 0x354,
+    },
+    FieldDef {
+        name: "thrust",
+        offset: 0x358,
+    },
+    FieldDef {
+        name: "brake",
+        offset: 0x35C,
+    },
+    FieldDef {
+        name: "power",
+        offset: 0x3B4,
+    },
+    FieldDef {
+        name: "engine_brake",
+        offset: 0x3C0,
+    },
+    FieldDef {
+        name: "cd_area",
+        offset: 0x474,
+    },
+    FieldDef {
+        name: "engine_inertia",
+        offset: 0x478,
+    },
+    FieldDef {
+        name: "limit_speed",
+        offset: 0x59C,
+    },
+    FieldDef {
+        name: "bear_cone_deg",
+        offset: 0x5BC,
+    },
+    FieldDef {
+        name: "crash_land",
+        offset: 0x5C0,
+    },
+    FieldDef {
+        name: "rider_mass",
+        offset: 0x5C4,
+    },
+    FieldDef {
+        name: "hold_dv",
+        offset: 0x5D4,
+    },
+    FieldDef {
+        name: "catch_friction",
+        offset: 0x5D8,
+    },
+    FieldDef {
+        name: "upturn_deg",
+        offset: 0x5DC,
+    },
+    FieldDef {
+        name: "crash_friction",
+        offset: 0x610,
+    },
+];
+
+const GEAR_VEC_OFF: u64 = 0x6A8;
+const BIKE_SIG: [u8; 12] = [
+    0x00, 0x00, 0x40, 0x40, // 3.0f
+    0x00, 0x00, 0xA0, 0x41, // 20.0f
+    0x00, 0x00, 0x20, 0x41, // 10.0f
+];
+
+pub const STOCK_BLAST: &[(&str, f32)] = &[
+    ("radius", 2.0),
+    ("throw_speed", 6.0),
+    ("gravel_share", 0.0),
+    ("min_volume", 0.013),
+    ("piece_volume", 0.85),
+    ("charge_bias", 0.7),
+    ("size_spread", 0.0),
+    ("joint_spread_deg", 15.0),
+    ("throw_mass", 1000.0),
+    ("crater_radius", 3.0),
+    ("crater_depth", 3.0),
+    ("crater_profile", 1.5),
+    ("crater_rough", 0.2),
+    ("crater_budget", 45.0),
+    ("land_near", 2.0),
+    ("land_far", 5.5),
+    ("land_clear", 1.0),
+    ("launch_max", 20.0),
+    ("release_speed", 30.0),
+    ("spray_up", 9.0),
+    ("spray_out", 6.0),
+    ("apron_m", 4.0),
+    ("soil_radius", 2.5),
+    ("soil_depth", 1.5),
+    ("soil_reach", 0.6),
+    ("rock_soil_radius", 1.5),
+    ("rock_soil_depth", 0.6),
+];
+
+pub const STOCK_WALK: &[(&str, f32)] = &[
+    ("walk_speed", 4.5),
+    ("walk_acceleration", 20.0),
+    ("walk_run", 5.0),
+    ("walk_sprint", 1.55),
+    ("walk_turn_rate_deg", 720.0),
+    ("walk_turn_half_life_s", 0.08),
+    ("walk_face_motion_ms", 1.0),
+    ("walk_jump_speed", 4.2),
+    ("capsule_height", 1.8),
+    ("capsule_radius", 0.3),
+    ("capsule_depth", 0.3),
+    ("capsule_step_up", 0.4),
+    ("capsule_pass_rock_m", 0.45),
+];
+
+pub const STOCK_BIKE: &[(&str, f32)] = &[
+    ("mass", 190.0),
+    ("wheelbase", 1.43),
+    ("thrust", 4840.0),
+    ("brake", 1500.0),
+    ("power", 35000.0),
+    ("engine_brake", 220.0),
+    ("cd_area", 0.6),
+    ("engine_inertia", 0.01),
+    ("limit_speed", 5.0),
+    ("bear_cone_deg", 72.0),
+    ("crash_land", 43.92),
+    ("rider_mass", 80.0),
+    ("hold_dv", 17.55),
+    ("catch_friction", 0.6),
+    ("upturn_deg", 65.0),
+    ("crash_friction", 0.6),
+];
+
+pub const STOCK_BIKE_GEARS: &[f32] = &[11.0, 15.0, 19.5, 24.0, 28.0, 33.0];
+
+#[derive(Debug, Clone)]
+pub struct VehicleInfo {
+    pub addr: u64,
+    pub fields: Vec<(&'static str, f32)>,
+    pub gears: Vec<f32>,
+    pub gear_begin: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GameState {
+    pub base: u64,
+    pub money: f64,
+    pub tick: u32,
+    pub max_charges: i32,
+    pub blast: Vec<(&'static str, f32)>,
+    pub walk: Vec<(&'static str, f32)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Connected {
+    pub pid: u32,
+    pub game: GameState,
+}
+
+pub fn read_u32(pid: u32, addr: u64) -> Result<u32> {
+    let b = memory::read(pid, addr, 4)?;
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+pub fn read_i32(pid: u32, addr: u64) -> Result<i32> {
+    Ok(read_u32(pid, addr)? as i32)
+}
+
+pub fn read_u64(pid: u32, addr: u64) -> Result<u64> {
+    let b = memory::read(pid, addr, 8)?;
+    let mut arr = [0u8; 8];
+    arr.copy_from_slice(&b);
+    Ok(u64::from_le_bytes(arr))
+}
+
+pub fn read_f32(pid: u32, addr: u64) -> Result<f32> {
+    Ok(f32::from_bits(read_u32(pid, addr)?))
+}
+
+pub fn read_f64(pid: u32, addr: u64) -> Result<f64> {
+    let b = memory::read(pid, addr, 8)?;
+    let mut arr = [0u8; 8];
+    arr.copy_from_slice(&b);
+    Ok(f64::from_le_bytes(arr))
+}
+
+pub fn write_i32(pid: u32, addr: u64, value: i32) -> Result<()> {
+    memory::write(pid, addr, &value.to_le_bytes())
+}
+
+pub fn write_f32(pid: u32, addr: u64, value: f32) -> Result<()> {
+    memory::write(pid, addr, &value.to_le_bytes())
+}
+
+pub fn write_f64(pid: u32, addr: u64, value: f64) -> Result<()> {
+    memory::write(pid, addr, &value.to_le_bytes())
+}
+
+fn data_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            dirs.push(PathBuf::from(appdata).join("Dirt Town"));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            let suffix = "steamapps/compatdata/5275590/pfx/drive_c/users/steamuser/AppData/Roaming/Dirt Town";
+            dirs.push(PathBuf::from(&home).join(".steam/steam").join(suffix));
+            dirs.push(PathBuf::from(&home).join(".local/share/Steam").join(suffix));
+        }
+    }
+    dirs
+}
+
+pub fn latest_tick() -> Option<u32> {
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    for dir in data_dirs() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let logdir = entry.path().join("log");
+            let Ok(logs) = fs::read_dir(&logdir) else {
+                continue;
+            };
+            for log in logs.flatten() {
+                let path = log.path();
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if !(name.starts_with("run.") && name.ends_with(".log")) {
+                    continue;
+                }
+                let Ok(meta) = log.metadata() else { continue };
+                let Ok(modified) = meta.modified() else {
+                    continue;
+                };
+                if newest.as_ref().map_or(true, |(t, _)| modified > *t) {
+                    newest = Some((modified, path));
+                }
+            }
+        }
+    }
+    let (_, path) = newest?;
+    let text = String::from_utf8_lossy(&fs::read(path).ok()?).into_owned();
+    let mut max = 0u32;
+    let mut rest = text.as_str();
+    while let Some(idx) = rest.find("tick ") {
+        rest = &rest[idx + 5..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(v) = digits.parse::<u32>() {
+            max = max.max(v);
+        }
+        rest = &rest[digits.len()..];
+    }
+    if max == 0 {
+        None
+    } else {
+        Some(max)
+    }
+}
+
+pub fn owned_credits() -> Option<f64> {
+    for dir in data_dirs() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path().join("player/owned.toml");
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            for line in text.lines() {
+                let Some(eq) = line.find('=') else { continue };
+                if line[..eq].trim() == "credits" {
+                    if let Ok(v) = line[eq + 1..].trim().parse::<f64>() {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn valid_base(pid: u32, base: u64, saved: Option<f64>) -> bool {
+    if base < 0x10000 {
+        return false;
+    }
+    let Ok(money) = read_f64(pid, base + CRED_OFF) else {
+        return false;
+    };
+    if !money.is_finite() || money < 0.0 || money > 1e12 {
+        return false;
+    }
+    if let Some(saved) = saved {
+        if money < saved - 5000.0 || money > saved + 1_000_000.0 {
+            return false;
+        }
+    }
+    let Ok(money2) = read_f64(pid, base + CRED_OFF + 8) else {
+        return false;
+    };
+    if !money2.is_finite() || money2.abs() > 1e12 {
+        return false;
+    }
+    let Ok(begin) = read_u64(pid, base + VEC_OFF) else {
+        return false;
+    };
+    let Ok(end) = read_u64(pid, base + VEC_OFF + 8) else {
+        return false;
+    };
+    if begin < 0x10000 || end <= begin || end > 0x0000_7FFF_FFFF_FFFF {
+        return false;
+    }
+    if (end - begin) % PLAYER_SIZE != 0 {
+        return false;
+    }
+    let count = (end - begin) / PLAYER_SIZE;
+    if count == 0 || count > 512 {
+        return false;
+    }
+    let mut names = 0;
+    for i in 0..count.min(4) {
+        let p = begin + i * PLAYER_SIZE;
+        let Ok(ptr) = read_u64(pid, p + 8) else {
+            continue;
+        };
+        let Ok(len) = read_u64(pid, p + 16) else {
+            continue;
+        };
+        if ptr < 0x10000 || len == 0 || len > 64 {
+            continue;
+        }
+        let Ok(bytes) = memory::read(pid, ptr, len as usize) else {
+            continue;
+        };
+        if bytes.iter().all(|b| (32..127).contains(b)) {
+            names += 1;
+        }
+    }
+    names >= 1
+}
+
+fn scan_for_base(
+    pid: u32,
+    regions: &[(u64, u64)],
+    tmin: u32,
+    tmax: u32,
+    saved: Option<f64>,
+) -> Option<u64> {
+    let mut best: Option<(u32, u64)> = None;
+    const CHUNK: usize = 8 * 1024 * 1024;
+    for &(start, end) in regions {
+        let mut pos = start;
+        while pos < end {
+            let n = ((end - pos) as usize).min(CHUNK);
+            let Ok(data) = memory::read(pid, pos, n) else {
+                break;
+            };
+            for (i, chunk) in data.chunks_exact(4).enumerate() {
+                let value = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if value < tmin || value > tmax {
+                    continue;
+                }
+                let addr = pos + (i as u64) * 4;
+                if addr < TICK_OFF {
+                    continue;
+                }
+                let base = addr - TICK_OFF;
+                if valid_base(pid, base, saved) {
+                    if best.map_or(true, |(t, _)| value > t) {
+                        best = Some((value, base));
+                    }
+                }
+            }
+            pos += n as u64;
+        }
+    }
+    best.map(|(_, base)| base)
+}
+
+pub fn locate(pid: u32) -> Result<u64> {
+    let tick = latest_tick()
+        .context("could not read a recent game log tick; load into a running session first")?;
+    let saved = owned_credits();
+    let mut regions = memory::writable_regions(pid)?;
+    let (low, rest): (Vec<_>, Vec<_>) = regions.drain(..).partition(|(s, _)| *s < 0x1000_0000);
+    let tmin = tick.saturating_sub(5000);
+    let tmax = tick.saturating_add(500_000);
+    if let Some(base) = scan_for_base(pid, &low, tmin, tmax, saved) {
+        return Ok(base);
+    }
+    if let Some(base) = scan_for_base(pid, &rest, tmin, tmax, saved) {
+        return Ok(base);
+    }
+    bail!("could not find the game-state object; be in a running session (not the main menu)")
+}
+
+pub fn connect() -> Result<Connected> {
+    let pid = memory::find_pid()?;
+    let base = locate(pid)?;
+    let game = read_game(pid, base)?;
+    Ok(Connected { pid, game })
+}
+
+pub fn read_game(pid: u32, base: u64) -> Result<GameState> {
+    let money = read_f64(pid, base + CRED_OFF)?;
+    let tick = read_u32(pid, base + TICK_OFF)?;
+    let max_charges = read_i32(pid, base + MAX_CHARGES_OFF)?;
+    let mut blast = Vec::new();
+    for field in BLAST_FIELDS {
+        blast.push((field.name, read_f32(pid, base + BLAST_OFF + field.offset)?));
+    }
+    let mut walk = Vec::new();
+    for field in WALK_FIELDS {
+        walk.push((field.name, read_f32(pid, base + AVATAR_OFF + field.offset)?));
+    }
+    Ok(GameState {
+        base,
+        money,
+        tick,
+        max_charges,
+        blast,
+        walk,
+    })
+}
+
+pub fn field<'a>(defs: &'a [FieldDef], name: &str) -> Option<&'a FieldDef> {
+    defs.iter().find(|f| f.name == name)
+}
+
+pub fn write_blast_field(pid: u32, base: u64, name: &str, value: f32) -> Result<()> {
+    let def = field(BLAST_FIELDS, name).context("unknown blast field")?;
+    write_f32(pid, base + BLAST_OFF + def.offset, value)
+}
+
+pub fn write_walk_field(pid: u32, base: u64, name: &str, value: f32) -> Result<()> {
+    let def = field(WALK_FIELDS, name).context("unknown player field")?;
+    write_f32(pid, base + AVATAR_OFF + def.offset, value)
+}
+
+pub fn stock_value(table: &[(&str, f32)], name: &str) -> Option<f32> {
+    table.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
+}
+
+pub fn write_stock_blast(pid: u32, base: u64, mult: f32) -> Result<()> {
+    for (name, value) in STOCK_BLAST {
+        write_blast_field(pid, base, name, value * mult)?;
+    }
+    Ok(())
+}
+
+pub fn write_stock_walk(pid: u32, base: u64, mult: f32) -> Result<()> {
+    for (name, value) in STOCK_WALK {
+        write_walk_field(pid, base, name, value * mult)?;
+    }
+    Ok(())
+}
+
+pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
+    let sig = read_u32(pid, addr + 0x88)?;
+    if sig != 0x3F80_0000 {
+        bail!("not a vehicle config");
+    }
+    let sig2 = read_u32(pid, addr + 0x100)?;
+    if sig2 != 0x4040_0000 {
+        bail!("not a vehicle config");
+    }
+    let mut fields = Vec::new();
+    for def in BIKE_FIELDS {
+        fields.push((def.name, read_f32(pid, addr + def.offset)?));
+    }
+    let get = |name: &str| {
+        fields
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| *v)
+            .unwrap_or(0.0)
+    };
+    if !(0.001..=1_000_000.0).contains(&get("mass"))
+        || !(0.01..=10_000_000.0).contains(&get("thrust"))
+        || !(100.0..=100_000_000.0).contains(&get("power"))
+        || get("brake") <= 0.0
+    {
+        bail!("vehicle fields out of range");
+    }
+    let begin = read_u64(pid, addr + GEAR_VEC_OFF)?;
+    let end = read_u64(pid, addr + GEAR_VEC_OFF + 8)?;
+    let cap = read_u64(pid, addr + GEAR_VEC_OFF + 16)?;
+    if begin < 0x10000 || end <= begin || end > cap {
+        bail!("vehicle gear vector invalid");
+    }
+    let count = ((end - begin) / 4) as usize;
+    if !(2..=16).contains(&count) {
+        bail!("vehicle gear count invalid");
+    }
+    let data = memory::read(pid, begin, count * 4)?;
+    let gears: Vec<f32> = data
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    if gears
+        .iter()
+        .any(|g| !g.is_finite() || *g <= 0.0 || *g > 500.0)
+    {
+        bail!("vehicle gear values invalid");
+    }
+    if gears.windows(2).any(|w| w[0] > w[1] + 1e-6) {
+        bail!("vehicle gears not ordered");
+    }
+    Ok(VehicleInfo {
+        addr,
+        fields,
+        gears,
+        gear_begin: begin,
+    })
+}
+
+pub fn scan_vehicles(pid: u32) -> Result<Vec<VehicleInfo>> {
+    let regions = memory::writable_regions(pid)?;
+    let mut found: Vec<VehicleInfo> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    const CHUNK: usize = 16 * 1024 * 1024;
+    const OVERLAP: usize = BIKE_SIG.len() - 1;
+    for (start, end) in regions {
+        let mut pos = start;
+        let mut carry: Vec<u8> = Vec::new();
+        while pos < end {
+            let n = ((end - pos) as usize).min(CHUNK);
+            let Ok(data) = memory::read(pid, pos, n) else {
+                break;
+            };
+            if !carry.is_empty() {
+                let take = data.len().min(OVERLAP);
+                let mut combined = carry.clone();
+                combined.extend_from_slice(&data[..take]);
+                for off in memchr::memmem::find_iter(&combined, &BIKE_SIG) {
+                    let candidate = pos - (carry.len() as u64) + off as u64;
+                    collect_candidate(pid, candidate, start, end, &mut found, &mut seen);
+                }
+            }
+            for off in memchr::memmem::find_iter(&data, &BIKE_SIG) {
+                let candidate = pos + off as u64;
+                collect_candidate(pid, candidate, start, end, &mut found, &mut seen);
+            }
+            carry = data[data.len().saturating_sub(OVERLAP)..].to_vec();
+            pos += n as u64;
+        }
+    }
+    found.sort_by(|a, b| {
+        let pa = a
+            .fields
+            .iter()
+            .find(|(n, _)| *n == "power")
+            .map(|(_, v)| *v)
+            .unwrap_or(0.0);
+        let pb = b
+            .fields
+            .iter()
+            .find(|(n, _)| *n == "power")
+            .map(|(_, v)| *v)
+            .unwrap_or(0.0);
+        pb.partial_cmp(&pa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Ok(found)
+}
+
+fn collect_candidate(
+    pid: u32,
+    sig_addr: u64,
+    region_start: u64,
+    region_end: u64,
+    found: &mut Vec<VehicleInfo>,
+    seen: &mut std::collections::HashSet<u64>,
+) {
+    if sig_addr < 0x100 {
+        return;
+    }
+    let candidate = sig_addr - 0x100;
+    if candidate < region_start || candidate + 0x6C0 > region_end || !seen.insert(candidate) {
+        return;
+    }
+    if let Ok(info) = read_vehicle(pid, candidate) {
+        found.push(info);
+    }
+}
+
+pub fn write_vehicle_field(pid: u32, addr: u64, name: &str, value: f32) -> Result<()> {
+    let def = field(BIKE_FIELDS, name).context("unknown vehicle field")?;
+    write_f32(pid, addr + def.offset, value)
+}
+
+pub fn write_vehicle_gears(pid: u32, addr: u64, gears: &[f32]) -> Result<()> {
+    let info = read_vehicle(pid, addr)?;
+    if gears.len() != info.gears.len() {
+        bail!("expected {} gear speeds", info.gears.len());
+    }
+    let mut bytes = Vec::with_capacity(gears.len() * 4);
+    for g in gears {
+        bytes.extend_from_slice(&g.to_le_bytes());
+    }
+    memory::write(pid, info.gear_begin, &bytes)
+}
+
+pub fn write_stock_vehicle(pid: u32, addr: u64) -> Result<()> {
+    for (name, value) in STOCK_BIKE {
+        write_vehicle_field(pid, addr, name, *value)?;
+    }
+    write_vehicle_gears(pid, addr, STOCK_BIKE_GEARS)
+}

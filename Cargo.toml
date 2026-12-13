@@ -1,0 +1,26 @@
+[package]
+name = "dirttown-trainer"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform memory trainer for Dirt Town"
+license = "MIT"
+repository = "https://github.com/drakeerv/dirttown-trainer"
+
+[dependencies]
+anyhow = "1"
+iced = "0.13"
+memchr = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
