@@ -3,10 +3,44 @@
 //! Linux: reads `/proc/<pid>/maps` and `/proc/<pid>/mem` (works under Proton/Wine).
 //! Windows: uses `ReadProcessMemory` / `WriteProcessMemory` and `VirtualQueryEx`.
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 
+#[derive(Debug, Clone)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub name: String,
+}
+
+pub fn find_processes() -> Result<Vec<ProcessInfo>> {
+    imp::find_processes()
+}
+
+/// Find the game process. Exact `dirttown.exe` wins; otherwise accept names
+/// containing `dirt` / `dirttown` / `town`, skipping the trainer and diag tools.
 pub fn find_pid() -> Result<u32> {
-    imp::find_pid()
+    let me = std::process::id();
+    let processes = find_processes()?;
+    let mut exact = Vec::new();
+    let mut fuzzy = Vec::new();
+    for p in processes {
+        if p.pid == me {
+            continue;
+        }
+        let name = p.name.to_ascii_lowercase();
+        if name.contains("train") || name.contains("diag") {
+            continue;
+        }
+        if name == "dirttown.exe" || name == "dirttown" {
+            exact.push(p.pid);
+        } else if name.contains("dirt") || name.contains("dirttown") || name.contains("town") {
+            fuzzy.push(p.pid);
+        }
+    }
+    let list = if exact.is_empty() { fuzzy } else { exact };
+    match list.first() {
+        Some(pid) => Ok(*pid),
+        None => bail!("Dirt Town is not running (no dirttown.exe process found)"),
+    }
 }
 
 pub fn read(pid: u32, addr: u64, len: usize) -> Result<Vec<u8>> {
@@ -24,12 +58,12 @@ pub fn writable_regions(pid: u32) -> Result<Vec<(u64, u64)>> {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use anyhow::{bail, Context, Result};
+    use anyhow::{Context, Result};
     use std::fs;
     use std::os::unix::fs::FileExt;
 
-    pub fn find_pid() -> Result<u32> {
-        let mut best: Option<(u32, u64)> = None;
+    pub fn find_processes() -> Result<Vec<super::ProcessInfo>> {
+        let mut out = Vec::new();
         for entry in fs::read_dir("/proc").context("reading /proc")? {
             let entry = entry?;
             let name = entry.file_name();
@@ -37,27 +71,16 @@ mod imp {
             if !name.chars().all(|c| c.is_ascii_digit()) {
                 continue;
             }
-            let comm = fs::read_to_string(format!("/proc/{name}/comm")).unwrap_or_default();
-            if comm.trim() != "dirttown.exe" {
+            let Ok(pid) = name.parse::<u32>() else {
                 continue;
-            }
-            let pid: u32 = name.parse()?;
-            let rss = fs::read_to_string(format!("/proc/{name}/statm"))
-                .ok()
-                .and_then(|s| {
-                    s.split_whitespace()
-                        .nth(1)
-                        .and_then(|v| v.parse::<u64>().ok())
-                })
-                .unwrap_or(0);
-            if best.map_or(true, |(_, r)| rss > r) {
-                best = Some((pid, rss));
+            };
+            let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            let comm = comm.trim().to_string();
+            if !comm.is_empty() {
+                out.push(super::ProcessInfo { pid, name: comm });
             }
         }
-        match best {
-            Some((pid, _)) => Ok(pid),
-            None => bail!("Dirt Town is not running (no dirttown.exe process found)"),
-        }
+        Ok(out)
     }
 
     pub fn read(pid: u32, addr: u64, len: usize) -> Result<Vec<u8>> {
@@ -118,7 +141,7 @@ mod imp {
 
 #[cfg(windows)]
 mod imp {
-    use anyhow::{bail, Context, Result};
+    use anyhow::{Context, Result};
     use std::ffi::c_void;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
@@ -142,13 +165,13 @@ mod imp {
             .with_context(|| format!("OpenProcess({pid}) failed (run as administrator?)"))
     }
 
-    pub fn find_pid() -> Result<u32> {
+    pub fn find_processes() -> Result<Vec<super::ProcessInfo>> {
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
                 .context("CreateToolhelp32Snapshot failed")?;
             let mut entry: PROCESSENTRY32W = std::mem::zeroed();
             entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-            let mut found = None;
+            let mut out = Vec::new();
             if Process32FirstW(snapshot, &mut entry).is_ok() {
                 loop {
                     let name: String = entry
@@ -157,9 +180,11 @@ mod imp {
                         .take_while(|&&c| c != 0)
                         .map(|&c| char::from_u32(c as u32).unwrap_or('\0'))
                         .collect();
-                    if name.eq_ignore_ascii_case("dirttown.exe") {
-                        found = Some(entry.th32ProcessID);
-                        break;
+                    if !name.is_empty() {
+                        out.push(super::ProcessInfo {
+                            pid: entry.th32ProcessID,
+                            name,
+                        });
                     }
                     if Process32NextW(snapshot, &mut entry).is_err() {
                         break;
@@ -167,10 +192,7 @@ mod imp {
                 }
             }
             let _ = CloseHandle(snapshot);
-            match found {
-                Some(pid) => Ok(pid),
-                None => bail!("Dirt Town is not running (no dirttown.exe process found)"),
-            }
+            Ok(out)
         }
     }
 

@@ -33,6 +33,18 @@ Grab the latest `dirttown-trainer-linux-x86_64` or `dirttown-trainer-windows-x86
 On Linux the game must be running under the same user as the trainer. On Windows, if `OpenProcess` fails,
 run the trainer as administrator.
 
+### Windows troubleshooting
+
+If **Connect** cannot find the running game:
+
+1. Start Dirt Town and load into a session, not the main menu.
+2. Run `dirttown-trainer-diag-windows-x86_64.exe` from PowerShell. It prints the matching processes,
+   every data directory it checked, the newest log tick and the last `owned.toml` balance. Share that output
+   in a GitHub issue if it still fails.
+3. On the Money tab, enter your current in-game balance and press **Locate by balance**. This does not use
+   the game log and works even when the trainer runs elevated under a different Windows account.
+4. Try running the trainer without administrator rights first when Steam and the game run as the same user.
+
 ### Notes
 
 - The trainer reads/writes the live process only; it does not edit save files.

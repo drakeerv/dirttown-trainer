@@ -8,7 +8,25 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let scan = args.iter().any(|a| a == "--vehicles");
     let write_test = args.iter().any(|a| a == "--write-test");
-    match game::connect() {
+    let mut money: Option<f64> = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--money" {
+            money = it.next().and_then(|v| v.parse::<f64>().ok());
+        }
+    }
+
+    println!("=== diagnostics ===");
+    for line in game::debug_info() {
+        println!("{line}");
+    }
+    println!("===================");
+
+    let result = match money {
+        Some(expected) => game::connect_by_money(expected),
+        None => game::connect(),
+    };
+    match result {
         Ok(connected) => {
             println!("pid: {}", connected.pid);
             println!("game state: {:#x}", connected.game.base);

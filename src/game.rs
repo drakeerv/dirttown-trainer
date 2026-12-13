@@ -429,12 +429,30 @@ pub fn write_f64(pid: u32, addr: u64, value: f64) -> Result<()> {
     memory::write(pid, addr, &value.to_le_bytes())
 }
 
-fn data_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
+pub fn data_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
+        let mut push = |p: PathBuf| {
+            if !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        };
         if let Ok(appdata) = std::env::var("APPDATA") {
-            dirs.push(PathBuf::from(appdata).join("Dirt Town"));
+            push(PathBuf::from(appdata).join("Dirt Town"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            push(PathBuf::from(local).join("Dirt Town"));
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            push(PathBuf::from(&profile).join("AppData/Roaming/Dirt Town"));
+            push(PathBuf::from(&profile).join("Documents/Dirt Town"));
+        }
+        if let Ok(users) = fs::read_dir("C:\\Users") {
+            for user in users.flatten() {
+                push(user.path().join("AppData/Roaming/Dirt Town"));
+                push(user.path().join("AppData/Local/Dirt Town"));
+            }
         }
     }
     #[cfg(target_os = "linux")]
@@ -614,21 +632,81 @@ fn scan_for_base(
     best.map(|(_, base)| base)
 }
 
-pub fn locate(pid: u32) -> Result<u64> {
-    let tick = latest_tick()
-        .context("could not read a recent game log tick; load into a running session first")?;
-    let saved = owned_credits();
+fn scan_for_money(pid: u32, regions: &[(u64, u64)], expected: f64, tolerance: f64) -> Option<u64> {
+    let mut best: Option<(u32, u64)> = None;
+    const CHUNK: usize = 8 * 1024 * 1024;
+    for &(start, end) in regions {
+        let mut pos = start;
+        while pos < end {
+            let n = ((end - pos) as usize).min(CHUNK);
+            let Ok(data) = memory::read(pid, pos, n) else {
+                break;
+            };
+            for (i, chunk) in data.chunks_exact(8).enumerate() {
+                let value = f64::from_le_bytes([
+                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+                ]);
+                if !value.is_finite() || (value - expected).abs() > tolerance {
+                    continue;
+                }
+                let addr = pos + (i as u64) * 8;
+                if addr < CRED_OFF {
+                    continue;
+                }
+                let base = addr - CRED_OFF;
+                if valid_base(pid, base, None) {
+                    let tick = read_u32(pid, base + TICK_OFF).unwrap_or(0);
+                    if best.map_or(true, |(t, _)| tick > t) {
+                        best = Some((tick, base));
+                    }
+                }
+            }
+            pos += n as u64;
+        }
+    }
+    best.map(|(_, base)| base)
+}
+
+/// Locate the game state by an expected account balance. Useful when the log
+/// tick cannot be read (for example when the trainer is elevated under another
+/// Windows account).
+pub fn locate_by_money(pid: u32, expected: f64) -> Result<u64> {
+    let tolerance = (expected.abs() * 0.05).max(5.0);
     let mut regions = memory::writable_regions(pid)?;
     let (low, rest): (Vec<_>, Vec<_>) = regions.drain(..).partition(|(s, _)| *s < 0x1000_0000);
-    let tmin = tick.saturating_sub(5000);
-    let tmax = tick.saturating_add(500_000);
-    if let Some(base) = scan_for_base(pid, &low, tmin, tmax, saved) {
+    if let Some(base) = scan_for_money(pid, &low, expected, tolerance) {
         return Ok(base);
     }
-    if let Some(base) = scan_for_base(pid, &rest, tmin, tmax, saved) {
+    if let Some(base) = scan_for_money(pid, &rest, expected, tolerance) {
         return Ok(base);
     }
-    bail!("could not find the game-state object; be in a running session (not the main menu)")
+    bail!(
+        "could not find the game state for balance {expected:.2}; enter your exact in-game balance"
+    )
+}
+
+pub fn locate(pid: u32) -> Result<u64> {
+    let saved = owned_credits();
+    if let Some(tick) = latest_tick() {
+        let mut regions = memory::writable_regions(pid)?;
+        let (low, rest): (Vec<_>, Vec<_>) = regions.drain(..).partition(|(s, _)| *s < 0x1000_0000);
+        let tmin = tick.saturating_sub(5000);
+        let tmax = tick.saturating_add(500_000);
+        if let Some(base) = scan_for_base(pid, &low, tmin, tmax, saved) {
+            return Ok(base);
+        }
+        if let Some(base) = scan_for_base(pid, &rest, tmin, tmax, saved) {
+            return Ok(base);
+        }
+    }
+    if let Some(saved) = saved {
+        if let Some(base) = locate_by_money(pid, saved).ok() {
+            return Ok(base);
+        }
+    }
+    bail!(
+        "could not find the game-state object; be in a running session, or enter your current balance and use Locate by balance"
+    )
 }
 
 pub fn connect() -> Result<Connected> {
@@ -636,6 +714,67 @@ pub fn connect() -> Result<Connected> {
     let base = locate(pid)?;
     let game = read_game(pid, base)?;
     Ok(Connected { pid, game })
+}
+
+pub fn connect_by_money(expected: f64) -> Result<Connected> {
+    let pid = memory::find_pid()?;
+    let base = locate_by_money(pid, expected)?;
+    let game = read_game(pid, base)?;
+    Ok(Connected { pid, game })
+}
+
+pub fn debug_info() -> Vec<String> {
+    let mut out = Vec::new();
+    match memory::find_processes() {
+        Ok(processes) => {
+            out.push(format!("processes seen: {}", processes.len()));
+            for p in processes {
+                let n = p.name.to_ascii_lowercase();
+                if n.contains("dirt")
+                    || n.contains("town")
+                    || n.contains("trainer")
+                    || n.contains("diag")
+                {
+                    out.push(format!("  {} (pid {})", p.name, p.pid));
+                }
+            }
+        }
+        Err(e) => out.push(format!("process enumeration failed: {e:#}")),
+    }
+    for dir in data_dirs() {
+        out.push(format!(
+            "data dir: {} exists={}",
+            dir.display(),
+            dir.exists()
+        ));
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let logdir = entry.path().join("log");
+            let Ok(logs) = fs::read_dir(&logdir) else {
+                continue;
+            };
+            let mut count = 0;
+            for log in logs.flatten() {
+                let name = log.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("run.") && name.ends_with(".log") {
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                out.push(format!(
+                    "  {} has {} run log(s)",
+                    entry.path().display(),
+                    count
+                ));
+            }
+        }
+    }
+    out.push(format!("latest log tick: {:?}", latest_tick()));
+    out.push(format!("owned.toml credits: {:?}", owned_credits()));
+    out
 }
 
 pub fn read_game(pid: u32, base: u64) -> Result<GameState> {

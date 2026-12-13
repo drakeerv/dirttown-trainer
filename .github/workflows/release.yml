@@ -39,8 +39,10 @@ jobs:
           mkdir -p dist
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp target/release/dirttown-trainer.exe "dist/${{ matrix.artifact }}"
+            cp target/release/diag.exe "dist/dirttown-trainer-diag-windows-x86_64.exe"
           else
             cp target/release/dirttown-trainer "dist/${{ matrix.artifact }}"
+            cp target/release/diag "dist/dirttown-trainer-diag-linux-x86_64"
           fi
       - uses: actions/upload-artifact@v4
         with:
