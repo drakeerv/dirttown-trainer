@@ -1321,8 +1321,12 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
 pub fn scan_vehicles_fast(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
     let regions = memory::writable_regions(pid)?;
     let mut scan_regions = Vec::new();
-    if let Some(region) = regions.iter().find(|(s, e)| *s <= base && base < *e) {
-        scan_regions.push(*region);
+    let base_region = regions
+        .iter()
+        .find(|(s, e)| *s <= base && base < *e)
+        .copied();
+    if let Some(region) = base_region {
+        scan_regions.push(region);
     }
     for &region in &regions {
         let small_low = region.0 < 0x1000_0000 && region.1 - region.0 <= 8 * 1024 * 1024;
@@ -1330,15 +1334,22 @@ pub fn scan_vehicles_fast(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
             scan_regions.push(region);
         }
     }
-    Ok(sort_vehicles(scan_vehicle_pointers(
-        pid,
-        &scan_regions,
-        &regions,
-    )))
+    let mut found = scan_vehicle_pointers(pid, &scan_regions, &regions);
+    if let Some(region) = base_region {
+        let canonical = find_canonical_vehicle_addrs(pid, region, &found);
+        found = one_per_class(found, &canonical);
+    } else {
+        found = one_per_class(found, &std::collections::HashSet::new());
+    }
+    Ok(sort_vehicles(found))
 }
 
-pub fn scan_vehicles_deep(pid: u32) -> Result<Vec<VehicleInfo>> {
+pub fn scan_vehicles_deep(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
     let regions = memory::writable_regions(pid)?;
+    let base_region = regions
+        .iter()
+        .find(|(s, e)| *s <= base && base < *e)
+        .copied();
     let mut found: Vec<VehicleInfo> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut needles: Vec<(&[u8], u64)> = vec![(&BIKE_SIG, 0x100)];
@@ -1388,16 +1399,145 @@ pub fn scan_vehicles_deep(pid: u32) -> Result<Vec<VehicleInfo>> {
             pos += n as u64;
         }
     }
+    if let Some(region) = base_region {
+        let canonical = find_canonical_vehicle_addrs(pid, region, &found);
+        found = one_per_class(found, &canonical);
+    } else {
+        found = one_per_class(found, &std::collections::HashSet::new());
+    }
     Ok(sort_vehicles(found))
 }
 
 pub fn scan_vehicles(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
     let fast = scan_vehicles_fast(pid, base)?;
     if fast.is_empty() {
-        scan_vehicles_deep(pid)
+        scan_vehicles_deep(pid, base)
     } else {
         Ok(fast)
     }
+}
+
+fn find_canonical_vehicle_addrs(
+    pid: u32,
+    base_region: (u64, u64),
+    vehicles: &[VehicleInfo],
+) -> std::collections::HashSet<u64> {
+    let addresses: std::collections::HashSet<u64> =
+        vehicles.iter().map(|vehicle| vehicle.addr).collect();
+    let names: std::collections::HashMap<u64, &'static str> = vehicles
+        .iter()
+        .map(|vehicle| (vehicle.addr, vehicle.name()))
+        .collect();
+    if addresses.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    let (start, end) = base_region;
+    let mut positions = Vec::new();
+    const CHUNK: usize = 8 * 1024 * 1024;
+    let mut pos = start;
+    while pos < end {
+        let n = ((end - pos) as usize).min(CHUNK);
+        let Ok(data) = memory::read(pid, pos, n) else {
+            break;
+        };
+        for (index, chunk) in data.chunks_exact(8).enumerate() {
+            let ptr = u64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]);
+            if addresses.contains(&ptr) {
+                positions.push((pos + (index * 8) as u64, ptr));
+            }
+        }
+        pos += n as u64;
+    }
+    const SLOTS: u64 = 10;
+    let mut best: Option<(usize, usize, usize, Vec<u64>)> = None;
+    for (position, _) in positions {
+        for slot in 0..SLOTS {
+            let Some(window) = position.checked_sub(slot * 0x10) else {
+                continue;
+            };
+            if window < start || window + SLOTS * 0x10 > end {
+                continue;
+            }
+            let mut valid = 0;
+            let mut invalid = 0;
+            let mut classes = std::collections::HashSet::new();
+            let mut canonical = Vec::new();
+            for index in 0..SLOTS {
+                let slot_addr = window + index * 0x10;
+                let Ok(ptr) = read_u64(pid, slot_addr) else {
+                    invalid += 1;
+                    continue;
+                };
+                if ptr == 0 {
+                    continue;
+                }
+                if addresses.contains(&ptr) {
+                    let Ok(meta) = read_u64(pid, slot_addr + 8) else {
+                        invalid += 1;
+                        continue;
+                    };
+                    if meta == ptr.wrapping_sub(0x10) {
+                        valid += 1;
+                        if let Some(name) = names.get(&ptr) {
+                            classes.insert(*name);
+                        }
+                        canonical.push(ptr);
+                    } else {
+                        invalid += 1;
+                    }
+                } else {
+                    invalid += 1;
+                }
+            }
+            if valid == 0 || invalid != 0 {
+                continue;
+            }
+            let distinct = classes.len();
+            let better = match &best {
+                None => true,
+                Some((best_distinct, best_valid, best_invalid, _)) => {
+                    distinct > *best_distinct
+                        || (distinct == *best_distinct && valid > *best_valid)
+                        || (distinct == *best_distinct
+                            && valid == *best_valid
+                            && invalid < *best_invalid)
+                }
+            };
+            if better {
+                best = Some((distinct, valid, invalid, canonical));
+            }
+        }
+    }
+    best.map(|(_, _, _, canonical)| canonical.into_iter().collect())
+        .unwrap_or_default()
+}
+
+fn one_per_class(
+    found: Vec<VehicleInfo>,
+    canonical: &std::collections::HashSet<u64>,
+) -> Vec<VehicleInfo> {
+    let mut selected: std::collections::HashMap<&'static str, VehicleInfo> =
+        std::collections::HashMap::new();
+    for vehicle in found {
+        let name = vehicle.name();
+        match selected.get(name) {
+            None => {
+                selected.insert(name, vehicle);
+            }
+            Some(current) => {
+                let current_canonical = canonical.contains(&current.addr);
+                let vehicle_canonical = canonical.contains(&vehicle.addr);
+                if (vehicle_canonical && !current_canonical)
+                    || (vehicle_canonical == current_canonical && vehicle.addr < current.addr)
+                {
+                    selected.insert(name, vehicle);
+                }
+            }
+        }
+    }
+    selected.into_values().collect()
 }
 
 fn sort_vehicles(mut found: Vec<VehicleInfo>) -> Vec<VehicleInfo> {

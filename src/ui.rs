@@ -363,11 +363,13 @@ impl App {
                 Task::none()
             }
             Message::DeepScanVehicles => {
-                if let Some(pid) = self.pid {
+                if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
                     self.busy = true;
                     self.status = "Deep vehicle scan (this can take a minute)...".into();
                     return Task::perform(
-                        async move { game::scan_vehicles_deep(pid).map_err(|e| format!("{e:#}")) },
+                        async move {
+                            game::scan_vehicles_deep(pid, g.base).map_err(|e| format!("{e:#}"))
+                        },
                         Message::VehiclesScanned,
                     );
                 }

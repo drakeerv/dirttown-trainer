@@ -55,7 +55,7 @@ fn main() {
                 let result = if fast_only {
                     game::scan_vehicles_fast(connected.pid, connected.game.base)
                 } else if deep_only {
-                    game::scan_vehicles_deep(connected.pid)
+                    game::scan_vehicles_deep(connected.pid, connected.game.base)
                 } else {
                     game::scan_vehicles(connected.pid, connected.game.base)
                 };
