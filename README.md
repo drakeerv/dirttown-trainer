@@ -48,6 +48,8 @@ If **Connect** cannot find the running game:
 ### Notes
 
 - The trainer reads/writes the live process only; it does not edit save files.
+- Offsets target the current Dirt Town 0.2.0 build. If Steam updates the game and Connect fails, check the
+  build hash at the top of the newest `run.*.log`; the game-state layout can move between builds.
 - **Fast scan** follows the live machine registry pointer table in the game-state heap. It finds the
   current config even after the config address moves, and it works for configs you have already
   modified (for example a 100000 gear). It normally takes a second or two.

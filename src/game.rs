@@ -5,13 +5,12 @@ use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::PathBuf;
 
-pub const CRED_OFF: u64 = 0x11648;
-pub const TICK_OFF: u64 = 0x173A4;
-pub const VEC_OFF: u64 = 0x5EE8;
-pub const PLAYER_SIZE: u64 = 0x1E0;
-pub const BLAST_OFF: u64 = 0x5B48;
-pub const MAX_CHARGES_OFF: u64 = 0x117B8;
-pub const AVATAR_OFF: u64 = 0x138A0;
+pub const CRED_OFF: u64 = 0x11A88;
+pub const TICK_OFF: u64 = 0x1A24;
+pub const PLAYER_NAME_OFF: u64 = 0x1DA0;
+pub const BLAST_OFF: u64 = 0x6608;
+pub const MAX_CHARGES_OFF: u64 = 0x11BF8;
+pub const AVATAR_OFF: u64 = 0x13CE0;
 
 #[derive(Clone, Copy)]
 pub struct FieldDef {
@@ -565,42 +564,31 @@ fn valid_base(pid: u32, base: u64, saved: Option<f64>) -> bool {
     if !money2.is_finite() || money2.abs() > 1e12 {
         return false;
     }
-    let Ok(begin) = read_u64(pid, base + VEC_OFF) else {
+    let Ok(tick) = read_u32(pid, base + TICK_OFF) else {
         return false;
     };
-    let Ok(end) = read_u64(pid, base + VEC_OFF + 8) else {
+    if tick == 0 || tick > 100_000_000 {
+        return false;
+    }
+
+    // The local player record holds a name string at a fixed offset after the
+    // update. Its pointer and length are a stable structural signature.
+    let Ok(ptr) = read_u64(pid, base + PLAYER_NAME_OFF) else {
         return false;
     };
-    if begin < 0x10000 || end <= begin || end > 0x0000_7FFF_FFFF_FFFF {
+    let Ok(len) = read_u64(pid, base + PLAYER_NAME_OFF + 8) else {
+        return false;
+    };
+    if ptr < 0x10000 || len == 0 || len > 64 {
         return false;
     }
-    if (end - begin) % PLAYER_SIZE != 0 {
+    let Ok(bytes) = memory::read(pid, ptr, len as usize) else {
         return false;
-    }
-    let count = (end - begin) / PLAYER_SIZE;
-    if count == 0 || count > 512 {
+    };
+    let Ok(name) = std::str::from_utf8(&bytes) else {
         return false;
-    }
-    let mut names = 0;
-    for i in 0..count.min(4) {
-        let p = begin + i * PLAYER_SIZE;
-        let Ok(ptr) = read_u64(pid, p + 8) else {
-            continue;
-        };
-        let Ok(len) = read_u64(pid, p + 16) else {
-            continue;
-        };
-        if ptr < 0x10000 || len == 0 || len > 64 {
-            continue;
-        }
-        let Ok(bytes) = memory::read(pid, ptr, len as usize) else {
-            continue;
-        };
-        if bytes.iter().all(|b| (32..127).contains(b)) {
-            names += 1;
-        }
-    }
-    names >= 1
+    };
+    !name.is_empty() && !name.chars().any(char::is_control)
 }
 
 fn scan_for_base(
@@ -633,6 +621,52 @@ fn scan_for_base(
                 }
             }
             pos += n as u64;
+        }
+    }
+    None
+}
+
+/// Exact f64 byte search with a byte budget. This normally finds the live
+/// balance in the small heap region at the front of the list before the more
+/// expensive tick walk. The budget keeps a stale balance from turning into a
+/// full multi-gigabyte scan.
+fn scan_for_money_exact(
+    pid: u32,
+    regions: &[(u64, u64)],
+    expected: f64,
+    max_bytes: u64,
+) -> Option<u64> {
+    let needle = expected.to_le_bytes();
+    let mut scanned = 0u64;
+    const CHUNK: usize = 8 * 1024 * 1024;
+    for &(start, end) in regions {
+        if end - start > 16 * 1024 * 1024 {
+            continue;
+        }
+        let mut pos = start;
+        while pos < end {
+            let n = ((end - pos) as usize).min(CHUNK);
+            let Ok(data) = memory::read(pid, pos, n) else {
+                break;
+            };
+            for i in memchr::memmem::find_iter(&data, &needle) {
+                let addr = pos + i as u64;
+                if addr < CRED_OFF {
+                    continue;
+                }
+                let base = addr - CRED_OFF;
+                if valid_base(pid, base, Some(expected)) {
+                    return Some(base);
+                }
+            }
+            scanned += n as u64;
+            if scanned >= max_bytes {
+                return None;
+            }
+            if pos + n as u64 >= end {
+                break;
+            }
+            pos += n.saturating_sub(7).max(1) as u64;
         }
     }
     None
@@ -673,12 +707,21 @@ pub fn locate(pid: u32) -> Result<u64> {
     let saved = owned_credits();
     let regions = ordered_regions(pid)?;
 
+    // Exact balance first, but only over a small prefix of the heap. The live
+    // balance normally sits in the first few MiB, so this avoids walking every
+    // tick candidate when the saved balance is current.
+    if let Some(saved) = saved {
+        if let Some(base) = scan_for_money_exact(pid, &regions, saved, 128 * 1024 * 1024) {
+            return Ok(base);
+        }
+    }
+
     // The newest log tick is normally one or two minutes old. The narrow range
     // finds the state in the first small heap region instead of walking every
     // large mapping. The balance check rejects stale or unrelated ticks.
     if let Some(tick) = latest_tick() {
         let tmin = tick.saturating_sub(600);
-        let tmax = tick.saturating_add(36_000);
+        let tmax = tick.saturating_add(12_000);
         if let Some(base) = scan_for_base(pid, &regions, tmin, tmax, saved) {
             return Ok(base);
         }
