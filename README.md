@@ -9,16 +9,17 @@ Works with the game running natively on Windows, or under Proton on Linux.
 - **Money** : set, add to, or subtract from the live account balance.
 - **Player / on foot** : walk speed, acceleration, run, sprint, turn rate, jump speed, capsule size, step-up.
 - **Dynamite / explosions** : max simultaneously placed charges plus every `[blast]` stat: radius, throw speed, crater radius/depth/budget, launch/release speeds, spray, soil disturbance, etc.
-- **Vehicles** : scans for live wheeled machine configs and exposes every mapped stat individually:
-  mass, wheelbase, thrust, brake, power, engine braking, drag, gear speeds, crash thresholds and rider grip.
-  The **dirtbike** profile is fully verified. Other wheeled classes that share the mapped config layout are
-  accepted automatically when the game loads them. Tracked classes without a gear vector still need their
-  own profile added in `src/game.rs`. Only machines currently loaded by the game are listed, so spawn a
-  machine before scanning. Modified values are accepted by the validator, so a config does not disappear
-  from the trainer after you apply an extreme stat.
+- **Vehicles** : scans for live machine configs and exposes every mapped stat individually per class.
+  Mapped classes: **dirtbike**, **dozer**, **large loader**, **hauler**, **compactor**, **truck** and **excavator**.
+  Each class lists its own values, including body mass, track or wheelbase, rimpull or engine torque,
+  power, top speed, steering, blade, bucket, drum and bed figures, plus gear speeds or drive ranges.
+  Only machines currently loaded by the game are listed, so spawn a machine before scanning. Both fast
+  scan and deep scan identify the class, so the trainer shows names such as Dozer or Truck instead of a
+  bare address. Modified values are accepted by the validator, so a config does not disappear from the
+  trainer after you apply an extreme stat.
 
 Every stat has its own input and **Apply** button, so nothing is changed unless you ask for it. Preset
-buttons (`Stock`, `2x`, `10x`) exist where they make sense.
+buttons (`1x stock`, `2x stock`, `5x stock`, `10x stock`) exist where they make sense.
 
 ## Download
 

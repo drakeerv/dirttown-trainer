@@ -216,74 +216,423 @@ pub const WALK_FIELDS: &[FieldDef] = &[
     },
 ];
 
-pub const BIKE_FIELDS: &[FieldDef] = &[
-    FieldDef {
-        name: "mass",
-        offset: 0x350,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    None,
+    Mul,
+    Div,
+    Angle,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VehicleFieldDef {
+    pub name: &'static str,
+    pub offset: u64,
+    pub scale: Scale,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Anchor {
+    pub offset: u64,
+    pub min: f32,
+    pub max: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GearVecDef {
+    pub offset: u64,
+    pub label: &'static str,
+    pub count: usize,
+    pub scale: bool,
+    pub stock: &'static [f32],
+}
+
+#[derive(Debug)]
+pub struct VehicleProfile {
+    pub name: &'static str,
+    pub fields: &'static [VehicleFieldDef],
+    pub gear: Option<GearVecDef>,
+    pub anchors: &'static [Anchor],
+    pub stock: &'static [(&'static str, f32)],
+    pub deep_string: Option<(&'static [u8], u64)>,
+}
+
+const fn vf(name: &'static str, offset: u64, scale: Scale) -> VehicleFieldDef {
+    VehicleFieldDef {
+        name,
+        offset,
+        scale,
+    }
+}
+
+const fn anchor(offset: u64, min: f32, max: f32) -> Anchor {
+    Anchor { offset, min, max }
+}
+
+const fn gear(
+    offset: u64,
+    label: &'static str,
+    count: usize,
+    scale: bool,
+    stock: &'static [f32],
+) -> GearVecDef {
+    GearVecDef {
+        offset,
+        label,
+        count,
+        scale,
+        stock,
+    }
+}
+
+const BIKE_FIELDS: &[VehicleFieldDef] = &[
+    vf("mass", 0x350, Scale::None),
+    vf("wheelbase", 0x354, Scale::None),
+    vf("thrust", 0x358, Scale::Mul),
+    vf("brake", 0x35C, Scale::Mul),
+    vf("power", 0x3B4, Scale::Mul),
+    vf("engine_brake", 0x3C0, Scale::Mul),
+    vf("cd_area", 0x474, Scale::Div),
+    vf("engine_inertia", 0x478, Scale::None),
+    vf("limit_speed", 0x59C, Scale::Mul),
+    vf("bear_cone_deg", 0x5BC, Scale::Angle),
+    vf("crash_land", 0x5C0, Scale::Mul),
+    vf("rider_mass", 0x5C4, Scale::None),
+    vf("hold_dv", 0x5D4, Scale::Mul),
+    vf("catch_friction", 0x5D8, Scale::Mul),
+    vf("upturn_deg", 0x5DC, Scale::Angle),
+    vf("crash_friction", 0x610, Scale::Mul),
+];
+
+const BIKE_STOCK: &[(&str, f32)] = &[
+    ("mass", 190.0),
+    ("wheelbase", 1.43),
+    ("thrust", 4840.0),
+    ("brake", 1500.0),
+    ("power", 35000.0),
+    ("engine_brake", 220.0),
+    ("cd_area", 0.6),
+    ("engine_inertia", 0.01),
+    ("limit_speed", 5.0),
+    ("bear_cone_deg", 72.0),
+    ("crash_land", 43.92),
+    ("rider_mass", 80.0),
+    ("hold_dv", 17.55),
+    ("catch_friction", 0.6),
+    ("upturn_deg", 65.0),
+    ("crash_friction", 0.6),
+];
+
+const BIKE_GEARS: &[f32] = &[11.0, 15.0, 19.5, 24.0, 28.0, 33.0];
+const BIKE_ANCHORS: &[Anchor] = &[
+    anchor(0x000, 0.01, 1.0e6),
+    anchor(0x004, 0.01, 1.0e6),
+    anchor(0x350, 1.0, 1.0e9),
+    anchor(0x354, 0.01, 1.0e6),
+    anchor(0x3B4, 0.0, 1.0e12),
+];
+
+const DOZER_FIELDS: &[VehicleFieldDef] = &[
+    vf("mass", 0x3D4, Scale::None),
+    vf("com_y", 0x3D8, Scale::None),
+    vf("track_x", 0x420, Scale::None),
+    vf("rimpull", 0x0D8, Scale::Mul),
+    vf("power", 0x0DC, Scale::Mul),
+    vf("top_speed", 0x0E0, Scale::Mul),
+    vf("pivot_speed", 0x0F8, Scale::Mul),
+    vf("turn_speed", 0x0FC, Scale::Mul),
+    vf("brake_rise_s", 0x0EC, Scale::Div),
+    vf("track_friction", 0x3C0, Scale::None),
+    vf("arm_mass", 0x474, Scale::None),
+    vf("arm_length", 0x450, Scale::None),
+    vf("blade_mass", 0x510, Scale::None),
+    vf("blade_width", 0x504, Scale::None),
+    vf("blade_height", 0x508, Scale::None),
+    vf("lift_force", 0x4F0, Scale::Mul),
+    vf("tilt_force", 0x4F8, Scale::Mul),
+    vf("pitch_force", 0x4F4, Scale::Mul),
+];
+
+const DOZER_STOCK: &[(&str, f32)] = &[
+    ("mass", 16714.0),
+    ("com_y", -0.48),
+    ("track_x", 1.08),
+    ("rimpull", 390000.0),
+    ("power", 150000.0),
+    ("top_speed", 2.6),
+    ("pivot_speed", 0.44),
+    ("turn_speed", 0.28),
+    ("brake_rise_s", 0.1),
+    ("track_friction", 2.25),
+    ("arm_mass", 1200.0),
+    ("arm_length", 2.04),
+    ("blade_mass", 1256.0),
+    ("blade_width", 4.08),
+    ("blade_height", 1.263),
+    ("lift_force", 180000.0),
+    ("tilt_force", 120000.0),
+    ("pitch_force", 140000.0),
+];
+
+const DOZER_GEARS: &[f32] = &[0.4, 0.7, 1.0];
+const DOZER_ANCHORS: &[Anchor] = &[
+    anchor(0x3D4, 1.0, 1.0e9),
+    anchor(0x420, 0.01, 1.0e6),
+    anchor(0x3C0, 0.0, 1.0e9),
+    anchor(0x070, 0.01, 1.0e6),
+    anchor(0x474, 1.0, 1.0e9),
+    anchor(0x450, 0.01, 1.0e6),
+];
+
+const LOADER_FIELDS: &[VehicleFieldDef] = &[
+    vf("mass_front", 0x7A0, Scale::None),
+    vf("mass_rear", 0x7A4, Scale::None),
+    vf("track", 0x008, Scale::None),
+    vf("rimpull", 0x068, Scale::Mul),
+    vf("power", 0x06C, Scale::Mul),
+    vf("top_speed", 0x070, Scale::Mul),
+    vf("engine_drag", 0x14C, Scale::Div),
+    vf("arm_mass", 0x860, Scale::None),
+    vf("arm_length", 0x850, Scale::None),
+    vf("bucket_half_width", 0x8C0, Scale::None),
+    vf("bucket_depth", 0x8C4, Scale::None),
+    vf("steer_max_deg", 0x810, Scale::None),
+    vf("steer_torque", 0x818, Scale::Mul),
+];
+
+const LOADER_STOCK: &[(&str, f32)] = &[
+    ("mass_front", 6390.0),
+    ("mass_rear", 15280.0),
+    ("track", 2.266),
+    ("rimpull", 243000.0),
+    ("power", 194000.0),
+    ("top_speed", 14.0),
+    ("engine_drag", 62500.0),
+    ("arm_mass", 2430.0),
+    ("arm_length", 3.14056),
+    ("bucket_half_width", 1.3599),
+    ("bucket_depth", 1.457),
+    ("steer_max_deg", 40.0),
+    ("steer_torque", 245000.0),
+];
+
+const LOADER_GEARS: &[f32] = &[0.15, 0.3, 0.55, 1.0];
+const LOADER_ANCHORS: &[Anchor] = &[
+    anchor(0x7A0, 1.0, 1.0e9),
+    anchor(0x7A4, 1.0, 1.0e9),
+    anchor(0x008, 0.01, 1.0e6),
+    anchor(0x068, 0.0, 1.0e12),
+    anchor(0x850, 0.01, 1.0e6),
+    anchor(0x000, 0.01, 1.0e6),
+];
+
+const HAULER_FIELDS: &[VehicleFieldDef] = &[
+    vf("mass_front", 0x760, Scale::None),
+    vf("mass_rear", 0x764, Scale::None),
+    vf("track", 0x3D8, Scale::None),
+    vf("rimpull", 0x438, Scale::Mul),
+    vf("power", 0x43C, Scale::Mul),
+    vf("top_speed", 0x440, Scale::Mul),
+    vf("engine_drag", 0x51C, Scale::Div),
+    vf("bed_mass", 0x88C, Scale::None),
+    vf("bed_tip_force", 0x530, Scale::Mul),
+    vf("bed_tip_max_deg", 0x890, Scale::None),
+    vf("steer_max_deg", 0x814, Scale::None),
+    vf("steer_torque", 0x81C, Scale::Mul),
+];
+
+const HAULER_STOCK: &[(&str, f32)] = &[
+    ("mass_front", 9000.0),
+    ("mass_rear", 5500.0),
+    ("track", 2.18),
+    ("rimpull", 150000.0),
+    ("power", 170000.0),
+    ("top_speed", 14.0),
+    ("engine_drag", 35000.0),
+    ("bed_mass", 3000.0),
+    ("bed_tip_force", 300000.0),
+    ("bed_tip_max_deg", 56.0),
+    ("steer_max_deg", 45.0),
+    ("steer_torque", 250000.0),
+];
+
+const HAULER_GEARS: &[f32] = &[0.15, 0.3, 0.55, 1.0];
+const HAULER_ANCHORS: &[Anchor] = &[
+    anchor(0x760, 1.0, 1.0e9),
+    anchor(0x764, 1.0, 1.0e9),
+    anchor(0x3D8, 0.01, 1.0e6),
+    anchor(0x438, 0.0, 1.0e12),
+    anchor(0x88C, 1.0, 1.0e9),
+    anchor(0x3D0, 0.01, 1.0e6),
+];
+
+const COMPACTOR_FIELDS: &[VehicleFieldDef] = &[
+    vf("mass_front", 0x370, Scale::None),
+    vf("mass_rear", 0x374, Scale::None),
+    vf("track", 0x008, Scale::None),
+    vf("rimpull", 0x068, Scale::Mul),
+    vf("power", 0x06C, Scale::Mul),
+    vf("top_speed", 0x070, Scale::Mul),
+    vf("engine_drag", 0x14C, Scale::Div),
+    vf("drum_radius", 0x390, Scale::None),
+    vf("drum_width", 0x3E8, Scale::None),
+    vf("steer_max_deg", 0x3F0, Scale::None),
+    vf("steer_torque", 0x3F8, Scale::Mul),
+];
+
+const COMPACTOR_STOCK: &[(&str, f32)] = &[
+    ("mass_front", 6450.0),
+    ("mass_rear", 5175.0),
+    ("track", 1.67),
+    ("rimpull", 80000.0),
+    ("power", 70000.0),
+    ("top_speed", 3.33),
+    ("engine_drag", 40000.0),
+    ("drum_radius", 0.75),
+    ("drum_width", 2.13),
+    ("steer_max_deg", 36.0),
+    ("steer_torque", 150000.0),
+];
+
+const COMPACTOR_GEARS: &[f32] = &[0.21, 0.31, 0.42, 0.63, 1.0];
+const COMPACTOR_ANCHORS: &[Anchor] = &[
+    anchor(0x370, 1.0, 1.0e9),
+    anchor(0x374, 1.0, 1.0e9),
+    anchor(0x008, 0.01, 1.0e6),
+    anchor(0x390, 0.01, 1.0e6),
+    anchor(0x3E8, 0.01, 1.0e6),
+    anchor(0x068, 0.0, 1.0e12),
+];
+
+const TRUCK_FIELDS: &[VehicleFieldDef] = &[
+    vf("mass", 0x370, Scale::None),
+    vf("track", 0x008, Scale::None),
+    vf("engine_torque", 0x05C, Scale::Mul),
+    vf("brake_torque", 0x450, Scale::Mul),
+    vf("max_speed", 0x454, Scale::Mul),
+    vf("engine_inertia", 0x47C, Scale::None),
+    vf("steer_max_deg", 0x448, Scale::None),
+    vf("steer_rate", 0x150, Scale::Mul),
+    vf("differential_ratio", 0x140, Scale::None),
+];
+
+const TRUCK_STOCK: &[(&str, f32)] = &[
+    ("mass", 2600.0),
+    ("track", 1.67),
+    ("engine_torque", 650.0),
+    ("brake_torque", 5000.0),
+    ("max_speed", 28.0),
+    ("engine_inertia", 0.6),
+    ("steer_max_deg", 35.0),
+    ("steer_rate", 2.0),
+    ("differential_ratio", 5.5),
+];
+
+const TRUCK_GEARS: &[f32] = &[4.0, 2.4, 1.5];
+const TRUCK_ANCHORS: &[Anchor] = &[
+    anchor(0x370, 1.0, 1.0e9),
+    anchor(0x008, 0.01, 1.0e6),
+    anchor(0x05C, 0.01, 1.0e12),
+    anchor(0x450, 0.01, 1.0e12),
+    anchor(0x454, 0.01, 1.0e9),
+];
+
+const EXCAVATOR_FIELDS: &[VehicleFieldDef] = &[
+    vf("mass", 0x3C8, Scale::None),
+    vf("com_y", 0x3CC, Scale::None),
+    vf("track_x", 0x3E0, Scale::None),
+    vf("rimpull", 0x068, Scale::Mul),
+    vf("power", 0x06C, Scale::Mul),
+    vf("top_speed", 0x070, Scale::Mul),
+    vf("turn_speed", 0x08C, Scale::Mul),
+    vf("stroke_s", 0x080, Scale::Div),
+    vf("house_half_x", 0x3F0, Scale::None),
+    vf("house_half_y", 0x3F4, Scale::None),
+    vf("house_half_z", 0x3F8, Scale::None),
+];
+
+const EXCAVATOR_STOCK: &[(&str, f32)] = &[
+    ("mass", 31500.0),
+    ("com_y", -0.279),
+    ("track_x", 1.2741),
+    ("rimpull", 1230000.0),
+    ("power", 299000.0),
+    ("top_speed", 3.675),
+    ("turn_speed", 0.65),
+    ("stroke_s", 0.52),
+    ("house_half_x", 1.3904),
+    ("house_half_y", 0.9626),
+    ("house_half_z", 2.3018),
+];
+
+const EXCAVATOR_GEARS: &[f32] = &[0.5, 0.75];
+const EXCAVATOR_ANCHORS: &[Anchor] = &[
+    anchor(0x3C8, 1.0, 1.0e9),
+    anchor(0x3E0, 0.01, 1.0e6),
+    anchor(0x068, 0.0, 1.0e12),
+    anchor(0x06C, 0.0, 1.0e12),
+    anchor(0x3F0, 0.01, 1.0e6),
+];
+
+pub const VEHICLE_PROFILES: &[VehicleProfile] = &[
+    VehicleProfile {
+        name: "Dirtbike",
+        fields: BIKE_FIELDS,
+        gear: Some(gear(0x6A8, "gear", 6, true, BIKE_GEARS)),
+        anchors: BIKE_ANCHORS,
+        stock: BIKE_STOCK,
+        deep_string: None,
     },
-    FieldDef {
-        name: "wheelbase",
-        offset: 0x354,
+    VehicleProfile {
+        name: "Dozer",
+        fields: DOZER_FIELDS,
+        gear: Some(gear(0x100, "range", 3, true, DOZER_GEARS)),
+        anchors: DOZER_ANCHORS,
+        stock: DOZER_STOCK,
+        deep_string: Some((b"Drive_Dozer", 0x8E0)),
     },
-    FieldDef {
-        name: "thrust",
-        offset: 0x358,
+    VehicleProfile {
+        name: "Large loader",
+        fields: LOADER_FIELDS,
+        gear: Some(gear(0x090, "range", 4, true, LOADER_GEARS)),
+        anchors: LOADER_ANCHORS,
+        stock: LOADER_STOCK,
+        deep_string: Some((b"large_loader", 0x390)),
     },
-    FieldDef {
-        name: "brake",
-        offset: 0x35C,
+    VehicleProfile {
+        name: "Hauler",
+        fields: HAULER_FIELDS,
+        gear: Some(gear(0x460, "range", 4, true, HAULER_GEARS)),
+        anchors: HAULER_ANCHORS,
+        stock: HAULER_STOCK,
+        deep_string: Some((b"Drive_Hauler", 0x3C0)),
     },
-    FieldDef {
-        name: "power",
-        offset: 0x3B4,
+    VehicleProfile {
+        name: "Compactor",
+        fields: COMPACTOR_FIELDS,
+        gear: Some(gear(0x090, "range", 5, true, COMPACTOR_GEARS)),
+        anchors: COMPACTOR_ANCHORS,
+        stock: COMPACTOR_STOCK,
+        deep_string: Some((b"Drive_Compactor", 0x820)),
     },
-    FieldDef {
-        name: "engine_brake",
-        offset: 0x3C0,
+    VehicleProfile {
+        name: "Truck",
+        fields: TRUCK_FIELDS,
+        gear: Some(gear(0x110, "gear ratio", 3, false, TRUCK_GEARS)),
+        anchors: TRUCK_ANCHORS,
+        stock: TRUCK_STOCK,
+        deep_string: Some((b"Drive_Truck", 0x840)),
     },
-    FieldDef {
-        name: "cd_area",
-        offset: 0x474,
-    },
-    FieldDef {
-        name: "engine_inertia",
-        offset: 0x478,
-    },
-    FieldDef {
-        name: "limit_speed",
-        offset: 0x59C,
-    },
-    FieldDef {
-        name: "bear_cone_deg",
-        offset: 0x5BC,
-    },
-    FieldDef {
-        name: "crash_land",
-        offset: 0x5C0,
-    },
-    FieldDef {
-        name: "rider_mass",
-        offset: 0x5C4,
-    },
-    FieldDef {
-        name: "hold_dv",
-        offset: 0x5D4,
-    },
-    FieldDef {
-        name: "catch_friction",
-        offset: 0x5D8,
-    },
-    FieldDef {
-        name: "upturn_deg",
-        offset: 0x5DC,
-    },
-    FieldDef {
-        name: "crash_friction",
-        offset: 0x610,
+    VehicleProfile {
+        name: "Excavator",
+        fields: EXCAVATOR_FIELDS,
+        gear: Some(gear(0x090, "range", 2, true, EXCAVATOR_GEARS)),
+        anchors: EXCAVATOR_ANCHORS,
+        stock: EXCAVATOR_STOCK,
+        deep_string: Some((b"Drive_Excavator", 0x860)),
     },
 ];
 
-const GEAR_VEC_OFF: u64 = 0x6A8;
 const BIKE_SIG: [u8; 12] = [
     0x00, 0x00, 0x40, 0x40, // 3.0f
     0x00, 0x00, 0xA0, 0x41, // 20.0f
@@ -344,33 +693,46 @@ pub const STOCK_WALK: &[(&str, f32)] = &[
     ("capsule_pass_rock_m", 0.45),
 ];
 
-pub const STOCK_BIKE: &[(&str, f32)] = &[
-    ("mass", 190.0),
-    ("wheelbase", 1.43),
-    ("thrust", 4840.0),
-    ("brake", 1500.0),
-    ("power", 35000.0),
-    ("engine_brake", 220.0),
-    ("cd_area", 0.6),
-    ("engine_inertia", 0.01),
-    ("limit_speed", 5.0),
-    ("bear_cone_deg", 72.0),
-    ("crash_land", 43.92),
-    ("rider_mass", 80.0),
-    ("hold_dv", 17.55),
-    ("catch_friction", 0.6),
-    ("upturn_deg", 65.0),
-    ("crash_friction", 0.6),
-];
-
-pub const STOCK_BIKE_GEARS: &[f32] = &[11.0, 15.0, 19.5, 24.0, 28.0, 33.0];
-
 #[derive(Debug, Clone)]
 pub struct VehicleInfo {
     pub addr: u64,
+    pub profile: &'static VehicleProfile,
     pub fields: Vec<(&'static str, f32)>,
     pub gears: Vec<f32>,
     pub gear_begin: u64,
+}
+
+impl VehicleInfo {
+    pub fn name(&self) -> &'static str {
+        self.profile.name
+    }
+
+    pub fn gear_label(&self) -> &'static str {
+        self.profile.gear.map(|g| g.label).unwrap_or("gear")
+    }
+
+    pub fn total_mass(&self) -> Option<f32> {
+        let front = self
+            .fields
+            .iter()
+            .find(|(name, _)| *name == "mass_front")
+            .map(|(_, value)| *value);
+        let rear = self
+            .fields
+            .iter()
+            .find(|(name, _)| *name == "mass_rear")
+            .map(|(_, value)| *value);
+        match (front, rear) {
+            (Some(a), Some(b)) => Some(a + b),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => self
+                .fields
+                .iter()
+                .find(|(name, _)| *name == "mass")
+                .map(|(_, value)| *value),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -879,69 +1241,80 @@ pub fn write_scaled_dynamite(pid: u32, base: u64, mult: f32) -> Result<()> {
     write_i32(pid, base + MAX_CHARGES_OFF, charges)
 }
 
-pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
-    let mut fields = Vec::new();
-    for def in BIKE_FIELDS {
-        fields.push((def.name, read_f32(pid, addr + def.offset)?));
-    }
-    let get = |name: &str| {
-        fields
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| *v)
-            .unwrap_or(0.0)
-    };
-    // Broad ranges that accept real user modifications (including extreme
-    // values like a 100000 gear) and other wheeled machine classes that share
-    // this layout. Tracked classes without a gear vector still need their own
-    // profile. Structural checks below reject random memory.
-    let v = |name: &str| get(name);
-    if !(v("mass") >= 50.0 && v("mass") <= 10_000_000.0)
-        || !(v("wheelbase") >= 0.5 && v("wheelbase") <= 100.0)
-        || !(v("thrust") >= 0.0 && v("thrust") <= 1e9)
-        || !(v("brake") >= 0.0 && v("brake") <= 1e9)
-        || !(v("power") >= 0.0 && v("power") <= 1e9)
-        || !(v("cd_area") >= 0.0 && v("cd_area") <= 1e5)
-        || !(v("limit_speed") >= 0.0 && v("limit_speed") <= 1e5)
-        || !(v("rider_mass") >= 0.0 && v("rider_mass") <= 1e6)
-        || !(v("upturn_deg") >= 0.0 && v("upturn_deg") <= 360.0)
-        || !(v("bear_cone_deg") >= 0.0 && v("bear_cone_deg") <= 360.0)
-        || !(v("crash_land") >= 0.0 && v("crash_land") <= 1e9)
-        || !(v("hold_dv") >= 0.0 && v("hold_dv") <= 1e9)
-        || !(v("catch_friction") >= 0.0 && v("catch_friction") <= 1e6)
-        || !(v("crash_friction") >= 0.0 && v("crash_friction") <= 1e6)
-    {
-        bail!("vehicle fields out of range");
-    }
-    if !(v("thrust") > 0.01 || v("power") > 0.01) {
-        bail!("vehicle has no drive force");
-    }
-    let begin = read_u64(pid, addr + GEAR_VEC_OFF)?;
-    let end = read_u64(pid, addr + GEAR_VEC_OFF + 8)?;
-    let cap = read_u64(pid, addr + GEAR_VEC_OFF + 16)?;
+const MAX_GEAR_COUNT: usize = 32;
+
+fn read_gear_vec(pid: u32, ptr_addr: u64, def: GearVecDef) -> Result<(u64, Vec<f32>)> {
+    let begin = read_u64(pid, ptr_addr)?;
+    let end = read_u64(pid, ptr_addr + 8)?;
+    let cap = read_u64(pid, ptr_addr + 16)?;
     if begin < 0x10000 || end <= begin || end > cap {
-        bail!("vehicle gear vector invalid");
+        bail!("{} vector invalid", def.label);
     }
-    let count = ((end - begin) / 4) as usize;
-    if !(3..=16).contains(&count) {
-        bail!("vehicle gear count invalid");
+    let len = end - begin;
+    if len % 4 != 0 {
+        bail!("{} vector length invalid", def.label);
     }
-    let data = memory::read(pid, begin, count * 4)?;
-    let gears: Vec<f32> = data
+    let count = (len / 4) as usize;
+    if count > MAX_GEAR_COUNT {
+        bail!("{} count invalid", def.label);
+    }
+    let data = memory::read(pid, begin, len as usize)?;
+    let values: Vec<f32> = data
         .chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
-    if gears
+    if values
         .iter()
-        .any(|g| !g.is_finite() || *g <= 0.1 || *g > 1e9)
+        .any(|value| !value.is_finite() || *value < 0.0 || *value > 1e9)
     {
-        bail!("vehicle gear values invalid");
+        bail!("{} values invalid", def.label);
     }
+    Ok((begin, values))
+}
+
+fn profile_matches(pid: u32, addr: u64, profile: &VehicleProfile) -> Result<bool> {
+    for anchor in profile.anchors {
+        let Ok(value) = read_f32(pid, addr + anchor.offset) else {
+            return Ok(false);
+        };
+        if !value.is_finite() || value < anchor.min || value > anchor.max {
+            return Ok(false);
+        }
+    }
+    if let Some(gear) = profile.gear {
+        let Ok((_, values)) = read_gear_vec(pid, addr + gear.offset, gear) else {
+            return Ok(false);
+        };
+        if values.len() != gear.count || !values.iter().any(|value| *value > 0.1) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
+    let mut matched = None;
+    for profile in VEHICLE_PROFILES {
+        if profile_matches(pid, addr, profile)? {
+            matched = Some(profile);
+            break;
+        }
+    }
+    let profile = matched.context("no vehicle profile matched")?;
+    let mut fields = Vec::new();
+    for def in profile.fields {
+        fields.push((def.name, read_f32(pid, addr + def.offset)?));
+    }
+    let (gear_begin, gears) = match profile.gear {
+        Some(gear) => read_gear_vec(pid, addr + gear.offset, gear)?,
+        None => (0, Vec::new()),
+    };
     Ok(VehicleInfo {
         addr,
+        profile,
         fields,
         gears,
-        gear_begin: begin,
+        gear_begin,
     })
 }
 
@@ -968,8 +1341,19 @@ pub fn scan_vehicles_deep(pid: u32) -> Result<Vec<VehicleInfo>> {
     let regions = memory::writable_regions(pid)?;
     let mut found: Vec<VehicleInfo> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut needles: Vec<(&[u8], u64)> = vec![(&BIKE_SIG, 0x100)];
+    for profile in VEHICLE_PROFILES {
+        if let Some((needle, offset)) = profile.deep_string {
+            needles.push((needle, offset));
+        }
+    }
     const CHUNK: usize = 16 * 1024 * 1024;
-    const OVERLAP: usize = BIKE_SIG.len() - 1;
+    let overlap = needles
+        .iter()
+        .map(|(needle, _)| needle.len())
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(1);
     for (start, end) in regions {
         let mut pos = start;
         let mut carry: Vec<u8> = Vec::new();
@@ -979,19 +1363,28 @@ pub fn scan_vehicles_deep(pid: u32) -> Result<Vec<VehicleInfo>> {
                 break;
             };
             if !carry.is_empty() {
-                let take = data.len().min(OVERLAP);
+                let take = data.len().min(overlap);
                 let mut combined = carry.clone();
                 combined.extend_from_slice(&data[..take]);
-                for off in memchr::memmem::find_iter(&combined, &BIKE_SIG) {
-                    let candidate = pos - (carry.len() as u64) + off as u64;
-                    collect_candidate(pid, candidate, start, end, &mut found, &mut seen);
+                let base = pos - carry.len() as u64;
+                for (needle, offset) in &needles {
+                    for off in memchr::memmem::find_iter(&combined, *needle) {
+                        let Some(candidate) = (base + off as u64).checked_sub(*offset) else {
+                            continue;
+                        };
+                        collect_vehicle_at(pid, candidate, start, end, &mut found, &mut seen);
+                    }
                 }
             }
-            for off in memchr::memmem::find_iter(&data, &BIKE_SIG) {
-                let candidate = pos + off as u64;
-                collect_candidate(pid, candidate, start, end, &mut found, &mut seen);
+            for (needle, offset) in &needles {
+                for off in memchr::memmem::find_iter(&data, *needle) {
+                    let Some(candidate) = (pos + off as u64).checked_sub(*offset) else {
+                        continue;
+                    };
+                    collect_vehicle_at(pid, candidate, start, end, &mut found, &mut seen);
+                }
             }
-            carry = data[data.len().saturating_sub(OVERLAP)..].to_vec();
+            carry = data[data.len().saturating_sub(overlap)..].to_vec();
             pos += n as u64;
         }
     }
@@ -1008,20 +1401,14 @@ pub fn scan_vehicles(pid: u32, base: u64) -> Result<Vec<VehicleInfo>> {
 }
 
 fn sort_vehicles(mut found: Vec<VehicleInfo>) -> Vec<VehicleInfo> {
+    found.sort_by_key(|vehicle| vehicle.addr);
+    found.dedup_by_key(|vehicle| vehicle.addr);
     found.sort_by(|a, b| {
-        let pa = a
-            .fields
-            .iter()
-            .find(|(n, _)| *n == "power")
-            .map(|(_, v)| *v)
-            .unwrap_or(0.0);
-        let pb = b
-            .fields
-            .iter()
-            .find(|(n, _)| *n == "power")
-            .map(|(_, v)| *v)
-            .unwrap_or(0.0);
-        pb.partial_cmp(&pa).unwrap_or(std::cmp::Ordering::Equal)
+        a.name().cmp(b.name()).then_with(|| {
+            let ma = a.total_mass().unwrap_or(0.0);
+            let mb = b.total_mass().unwrap_or(0.0);
+            mb.partial_cmp(&ma).unwrap_or(std::cmp::Ordering::Equal)
+        })
     });
     found
 }
@@ -1057,9 +1444,12 @@ fn scan_vehicle_pointers(
         }
     }
     let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for ptr in pointers {
         if let Ok(info) = read_vehicle(pid, ptr) {
-            found.push(info);
+            if seen.insert(info.addr) {
+                found.push(info);
+            }
         }
     }
     found
@@ -1069,19 +1459,19 @@ fn contains_addr(regions: &[(u64, u64)], addr: u64) -> bool {
     let idx = regions.partition_point(|(start, _)| *start <= addr);
     idx > 0 && addr < regions[idx - 1].1
 }
-fn collect_candidate(
+fn collect_vehicle_at(
     pid: u32,
-    sig_addr: u64,
+    candidate: u64,
     region_start: u64,
     region_end: u64,
     found: &mut Vec<VehicleInfo>,
     seen: &mut std::collections::HashSet<u64>,
 ) {
-    if sig_addr < 0x100 {
-        return;
-    }
-    let candidate = sig_addr - 0x100;
-    if candidate < region_start || candidate + 0x6C0 > region_end || !seen.insert(candidate) {
+    if candidate < region_start
+        || candidate >= region_end
+        || !candidate.is_multiple_of(8)
+        || !seen.insert(candidate)
+    {
         return;
     }
     if let Ok(info) = read_vehicle(pid, candidate) {
@@ -1090,18 +1480,24 @@ fn collect_candidate(
 }
 
 pub fn write_vehicle_field(pid: u32, addr: u64, name: &str, value: f32) -> Result<()> {
-    let def = field(BIKE_FIELDS, name).context("unknown vehicle field")?;
+    let info = read_vehicle(pid, addr)?;
+    let def = info
+        .profile
+        .fields
+        .iter()
+        .find(|def| def.name == name)
+        .with_context(|| format!("unknown vehicle field {name}"))?;
     write_f32(pid, addr + def.offset, value)
 }
 
 pub fn write_vehicle_gears(pid: u32, addr: u64, gears: &[f32]) -> Result<()> {
     let info = read_vehicle(pid, addr)?;
     if gears.len() != info.gears.len() {
-        bail!("expected {} gear speeds", info.gears.len());
+        bail!("expected {} {} values", info.gears.len(), info.gear_label());
     }
     let mut bytes = Vec::with_capacity(gears.len() * 4);
-    for g in gears {
-        bytes.extend_from_slice(&g.to_le_bytes());
+    for gear in gears {
+        bytes.extend_from_slice(&gear.to_le_bytes());
     }
     memory::write(pid, info.gear_begin, &bytes)
 }
@@ -1109,7 +1505,7 @@ pub fn write_vehicle_gears(pid: u32, addr: u64, gears: &[f32]) -> Result<()> {
 pub fn write_vehicle_gear(pid: u32, addr: u64, index: usize, value: f32) -> Result<()> {
     let info = read_vehicle(pid, addr)?;
     if index >= info.gears.len() {
-        bail!("gear index out of range");
+        bail!("{} index out of range", info.gear_label());
     }
     let mut gears = info.gears.clone();
     gears[index] = value;
@@ -1117,41 +1513,65 @@ pub fn write_vehicle_gear(pid: u32, addr: u64, index: usize, value: f32) -> Resu
 }
 
 pub fn write_scaled_vehicle(pid: u32, addr: u64, mult: f32) -> Result<()> {
-    let stock = |name: &str| stock_value(STOCK_BIKE, name).unwrap_or(0.0);
+    let info = read_vehicle(pid, addr)?;
+    let profile = info.profile;
+    let stock = |name: &str| stock_value(profile.stock, name);
     if (mult - 1.0).abs() < 1e-6 {
-        for (name, value) in STOCK_BIKE {
+        for (name, value) in profile.stock {
             write_vehicle_field(pid, addr, name, *value)?;
         }
     } else {
-        for name in [
-            "power",
-            "thrust",
-            "brake",
-            "engine_brake",
-            "hold_dv",
-            "catch_friction",
-            "crash_land",
-            "crash_friction",
-        ] {
-            write_vehicle_field(pid, addr, name, stock(name) * mult)?;
+        for def in profile.fields {
+            let Some(stock) = stock(def.name) else {
+                continue;
+            };
+            let value = match def.scale {
+                Scale::None => continue,
+                Scale::Mul => stock * mult,
+                Scale::Div => (stock / mult).max(0.0001),
+                Scale::Angle => (stock * mult).min(89.0),
+            };
+            write_vehicle_field(pid, addr, def.name, value)?;
         }
-        write_vehicle_field(pid, addr, "cd_area", (stock("cd_area") / mult).max(0.01))?;
-        write_vehicle_field(
-            pid,
-            addr,
-            "upturn_deg",
-            (stock("upturn_deg") * mult).min(89.0),
-        )?;
-        write_vehicle_field(
-            pid,
-            addr,
-            "bear_cone_deg",
-            (stock("bear_cone_deg") * mult).min(89.0),
-        )?;
     }
-    let gears: Vec<f32> = STOCK_BIKE_GEARS
-        .iter()
-        .map(|g| (g * mult).min(500.0))
-        .collect();
-    write_vehicle_gears(pid, addr, &gears)
+    if let Some(gear) = profile.gear {
+        if gear.scale {
+            let values: Vec<f32> = gear
+                .stock
+                .iter()
+                .map(|value| (value * mult).min(500.0))
+                .collect();
+            write_vehicle_gears(pid, addr, &values)?;
+        } else if (mult - 1.0).abs() < 1e-6 {
+            write_vehicle_gears(pid, addr, gear.stock)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_field_has_a_stock_value() {
+        for profile in VEHICLE_PROFILES {
+            for field in profile.fields {
+                assert!(
+                    profile.stock.iter().any(|(name, _)| *name == field.name),
+                    "{} has no stock value for {}",
+                    profile.name,
+                    field.name
+                );
+            }
+            if let Some(gear) = profile.gear {
+                assert_eq!(
+                    gear.stock.len(),
+                    gear.count,
+                    "{} has a gear stock mismatch",
+                    profile.name
+                );
+            }
+        }
+    }
 }

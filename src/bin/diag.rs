@@ -10,6 +10,8 @@ fn main() {
     let fast_only = args.iter().any(|a| a == "--fast");
     let deep_only = args.iter().any(|a| a == "--deep");
     let write_test = args.iter().any(|a| a == "--write-test");
+    let vehicle_write_test = args.iter().any(|a| a == "--vehicle-write-test");
+    let vehicle_scale_test = args.iter().any(|a| a == "--vehicle-scale-test");
 
     println!("=== diagnostics ===");
     for line in game::debug_info() {
@@ -63,14 +65,121 @@ fn main() {
                     Ok(vehicles) => {
                         println!("vehicles found: {}", vehicles.len());
                         for v in &vehicles {
-                            println!("vehicle at {:#x}:", v.addr);
+                            println!("vehicle {} at {:#x}:", v.name(), v.addr);
                             for (name, value) in &v.fields {
                                 println!("  {name}: {value}");
                             }
-                            println!("  gears: {:?}", v.gears);
+                            println!("  {}: {:?}", v.gear_label(), v.gears);
                         }
                     }
                     Err(e) => eprintln!("vehicle scan failed: {e:#}"),
+                }
+            }
+            if vehicle_write_test {
+                match game::scan_vehicles_fast(connected.pid, connected.game.base) {
+                    Ok(vehicles) => {
+                        for v in &vehicles {
+                            let mut ok = true;
+                            if let Some((name, value)) = v.fields.first() {
+                                if let Err(e) =
+                                    game::write_vehicle_field(connected.pid, v.addr, name, *value)
+                                {
+                                    eprintln!(
+                                        "vehicle write-test {} at {:#x} field {name} failed: {e:#}",
+                                        v.name(),
+                                        v.addr
+                                    );
+                                    ok = false;
+                                }
+                            }
+                            if ok && !v.gears.is_empty() {
+                                if let Err(e) =
+                                    game::write_vehicle_gears(connected.pid, v.addr, &v.gears)
+                                {
+                                    eprintln!(
+                                        "vehicle write-test {} at {:#x} vector failed: {e:#}",
+                                        v.name(),
+                                        v.addr
+                                    );
+                                    ok = false;
+                                }
+                            }
+                            if ok {
+                                match game::read_vehicle(connected.pid, v.addr) {
+                                    Ok(after) => println!(
+                                        "vehicle write-test {} at {:#x}: ok",
+                                        after.name(),
+                                        after.addr
+                                    ),
+                                    Err(e) => eprintln!(
+                                        "vehicle write-test {} at {:#x} reread failed: {e:#}",
+                                        v.name(),
+                                        v.addr
+                                    ),
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => eprintln!("vehicle write-test scan failed: {e:#}"),
+                }
+            }
+            if vehicle_scale_test {
+                match game::scan_vehicles_fast(connected.pid, connected.game.base) {
+                    Ok(vehicles) => {
+                        for v in &vehicles {
+                            if v.name() != "Truck" {
+                                continue;
+                            }
+                            let before_fields = v.fields.clone();
+                            let before_gears = v.gears.clone();
+                            let run: anyhow::Result<()> = (|| {
+                                game::write_scaled_vehicle(connected.pid, v.addr, 2.0)?;
+                                let scaled = game::read_vehicle(connected.pid, v.addr)?;
+                                let max_speed = scaled
+                                    .fields
+                                    .iter()
+                                    .find(|(name, _)| *name == "max_speed")
+                                    .map(|(_, value)| *value);
+                                game::write_scaled_vehicle(connected.pid, v.addr, 1.0)?;
+                                let restored = game::read_vehicle(connected.pid, v.addr)?;
+                                for (name, value) in &before_fields {
+                                    let got = restored
+                                        .fields
+                                        .iter()
+                                        .find(|(field, _)| *field == *name)
+                                        .map(|(_, value)| *value);
+                                    if let Some(got) = got {
+                                        if (got - value).abs() > 0.01 * value.abs().max(1.0) {
+                                            game::write_vehicle_field(
+                                                connected.pid,
+                                                v.addr,
+                                                name,
+                                                *value,
+                                            )?;
+                                        }
+                                    }
+                                }
+                                if !before_gears.is_empty() {
+                                    game::write_vehicle_gears(
+                                        connected.pid,
+                                        v.addr,
+                                        &before_gears,
+                                    )?;
+                                }
+                                println!(
+                                    "vehicle scale-test {} at {:#x}: 2x max_speed={max_speed:?}, 1x restored",
+                                    v.name(),
+                                    v.addr
+                                );
+                                Ok(())
+                            })();
+                            if let Err(e) = run {
+                                eprintln!("vehicle scale-test failed: {e:#}");
+                            }
+                            break;
+                        }
+                    }
+                    Err(e) => eprintln!("vehicle scale-test scan failed: {e:#}"),
                 }
             }
         }

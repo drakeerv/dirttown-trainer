@@ -586,7 +586,7 @@ impl App {
             text("Vehicles").size(22),
             text(
                 "Every live machine config matching a mapped profile. Presets scale stock \
-                 performance; 1x also restores stock mass."
+                 performance; 1x restores that class's stock values."
             )
             .size(12),
         ]
@@ -633,7 +633,7 @@ impl App {
             for (i, value) in v.gears.iter().enumerate() {
                 let key = vehicle_gear_key(v.addr, i);
                 table = table.push(field_row(
-                    format!("gear {}", i + 1),
+                    format!("{} {}", v.gear_label(), i + 1),
                     &key,
                     *value,
                     self.input(&key),
@@ -649,21 +649,43 @@ impl App {
                     Message::ScaleVehicle(v.addr, 10.0),
                 ],
             );
-            let mass = v
-                .fields
+            let mut details = Vec::new();
+            if let Some(mass) = v.total_mass() {
+                details.push(format!("{mass:.0} kg"));
+            }
+            if !v.gears.is_empty() {
+                let label = v.gear_label();
+                let label = if v.gears.len() == 1 {
+                    label.to_string()
+                } else {
+                    format!("{label}s")
+                };
+                details.push(format!("{} {label}", v.gears.len()));
+            }
+            let details = if details.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", details.join(", "))
+            };
+            let same_class: Vec<&VehicleInfo> = self
+                .vehicles
                 .iter()
-                .find(|(name, _)| *name == "mass")
-                .map(|(_, value)| *value)
-                .unwrap_or(0.0);
-            let title = format!(
-                "Vehicle config @ {:#x} ({:.0} kg, {} gears)",
-                v.addr,
-                mass,
-                v.gears.len()
-            );
+                .filter(|other| other.name() == v.name())
+                .collect();
+            let display_name = if same_class.len() > 1 {
+                let ordinal = same_class
+                    .iter()
+                    .position(|other| other.addr == v.addr)
+                    .unwrap_or(0)
+                    + 1;
+                format!("{} #{ordinal}", v.name())
+            } else {
+                v.name().to_string()
+            };
+            let title = format!("{display_name} @ {:#x}{details}", v.addr);
             col = col.push(section(
                 title,
-                "Wheeled vehicle profile. Every value is editable individually below.",
+                "Live machine profile. Every mapped value is editable individually below.",
                 Some(preset),
                 table.into(),
             ));
