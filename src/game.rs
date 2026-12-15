@@ -892,16 +892,18 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
             .unwrap_or(0.0)
     };
     // Broad ranges that accept real user modifications (including extreme
-    // values like a 100000 gear) while still rejecting random memory.
+    // values like a 100000 gear) and other wheeled machine classes that share
+    // this layout. Tracked classes without a gear vector still need their own
+    // profile. Structural checks below reject random memory.
     let v = |name: &str| get(name);
-    if !(v("mass") > 0.01 && v("mass") <= 10_000_000.0)
-        || !(v("wheelbase") > 0.1 && v("wheelbase") <= 100.0)
-        || !(v("thrust") > 0.01 && v("thrust") <= 1e9)
-        || !(v("brake") > 0.01 && v("brake") <= 1e9)
-        || !(v("power") > 0.01 && v("power") <= 1e9)
-        || !(v("cd_area") > 0.0001 && v("cd_area") <= 1e5)
-        || !(v("limit_speed") > 0.01 && v("limit_speed") <= 1e5)
-        || !(v("rider_mass") > 0.01 && v("rider_mass") <= 1e6)
+    if !(v("mass") >= 50.0 && v("mass") <= 10_000_000.0)
+        || !(v("wheelbase") >= 0.5 && v("wheelbase") <= 100.0)
+        || !(v("thrust") >= 0.0 && v("thrust") <= 1e9)
+        || !(v("brake") >= 0.0 && v("brake") <= 1e9)
+        || !(v("power") >= 0.0 && v("power") <= 1e9)
+        || !(v("cd_area") >= 0.0 && v("cd_area") <= 1e5)
+        || !(v("limit_speed") >= 0.0 && v("limit_speed") <= 1e5)
+        || !(v("rider_mass") >= 0.0 && v("rider_mass") <= 1e6)
         || !(v("upturn_deg") >= 0.0 && v("upturn_deg") <= 360.0)
         || !(v("bear_cone_deg") >= 0.0 && v("bear_cone_deg") <= 360.0)
         || !(v("crash_land") >= 0.0 && v("crash_land") <= 1e9)
@@ -911,6 +913,9 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
     {
         bail!("vehicle fields out of range");
     }
+    if !(v("thrust") > 0.01 || v("power") > 0.01) {
+        bail!("vehicle has no drive force");
+    }
     let begin = read_u64(pid, addr + GEAR_VEC_OFF)?;
     let end = read_u64(pid, addr + GEAR_VEC_OFF + 8)?;
     let cap = read_u64(pid, addr + GEAR_VEC_OFF + 16)?;
@@ -918,7 +923,7 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
         bail!("vehicle gear vector invalid");
     }
     let count = ((end - begin) / 4) as usize;
-    if !(2..=16).contains(&count) {
+    if !(3..=16).contains(&count) {
         bail!("vehicle gear count invalid");
     }
     let data = memory::read(pid, begin, count * 4)?;

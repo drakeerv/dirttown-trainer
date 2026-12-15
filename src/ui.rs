@@ -610,6 +610,10 @@ impl App {
             text("Fast scan follows live config pointers. Deep scan searches all writable memory.")
                 .size(12),
         );
+        col = col.push(
+            text("Only machines currently loaded by the game are listed. Spawn a machine, then scan again.")
+                .size(12),
+        );
         if self.vehicles.is_empty() {
             col = col.push(text("No vehicle configs loaded yet."));
         }
@@ -645,10 +649,21 @@ impl App {
                     Message::ScaleVehicle(v.addr, 10.0),
                 ],
             );
-            let title = format!("Vehicle config @ {:#x}", v.addr);
+            let mass = v
+                .fields
+                .iter()
+                .find(|(name, _)| *name == "mass")
+                .map(|(_, value)| *value)
+                .unwrap_or(0.0);
+            let title = format!(
+                "Vehicle config @ {:#x} ({:.0} kg, {} gears)",
+                v.addr,
+                mass,
+                v.gears.len()
+            );
             col = col.push(section(
                 title,
-                "Dirtbike profile. Every value is editable individually below.",
+                "Wheeled vehicle profile. Every value is editable individually below.",
                 Some(preset),
                 table.into(),
             ));
