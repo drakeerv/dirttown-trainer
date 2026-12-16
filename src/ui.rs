@@ -152,7 +152,9 @@ impl App {
             match game::read_vehicle(pid, addr) {
                 Ok(info) => {
                     if let Some(slot) = self.vehicles.iter_mut().find(|v| v.addr == addr) {
+                        let variants = slot.variants.clone();
                         *slot = info;
+                        slot.variants = variants;
                     }
                     self.load_inputs();
                     self.status = format!("Updated vehicle {addr:#x}.");
@@ -160,6 +162,14 @@ impl App {
                 Err(e) => self.set_error(e),
             }
         }
+    }
+
+    fn vehicle_variants(&self, addr: u64) -> Vec<u64> {
+        self.vehicles
+            .iter()
+            .find(|v| v.addr == addr)
+            .map(|v| v.variants.clone())
+            .unwrap_or_else(|| vec![addr])
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -316,7 +326,8 @@ impl App {
                 if let Some(pid) = self.pid {
                     let key = vehicle_key(addr, &name);
                     if let Some(value) = self.parse_key_f32(&key) {
-                        match game::write_vehicle_field(pid, addr, &name, value) {
+                        let variants = self.vehicle_variants(addr);
+                        match game::write_vehicle_field_variants(pid, &variants, &name, value) {
                             Ok(()) => self.reload_vehicle(addr),
                             Err(e) => self.set_error(e),
                         }
@@ -330,7 +341,8 @@ impl App {
                 if let Some(pid) = self.pid {
                     let key = vehicle_gear_key(addr, index);
                     if let Some(value) = self.parse_key_f32(&key) {
-                        match game::write_vehicle_gear(pid, addr, index, value) {
+                        let variants = self.vehicle_variants(addr);
+                        match game::write_vehicle_gear_variants(pid, &variants, index, value) {
                             Ok(()) => self.reload_vehicle(addr),
                             Err(e) => self.set_error(e),
                         }
@@ -366,7 +378,8 @@ impl App {
             }
             Message::ScaleVehicle(addr, mult) => {
                 if let Some(pid) = self.pid {
-                    match game::write_scaled_vehicle(pid, addr, mult) {
+                    let variants = self.vehicle_variants(addr);
+                    match game::write_scaled_vehicle_variants(pid, &variants, mult) {
                         Ok(()) => self.reload_vehicle(addr),
                         Err(e) => self.set_error(e),
                     }

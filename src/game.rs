@@ -715,6 +715,7 @@ pub struct VehicleInfo {
     pub fields: Vec<(&'static str, f32)>,
     pub gears: Vec<f32>,
     pub gear_begin: u64,
+    pub variants: Vec<u64>,
 }
 
 impl VehicleInfo {
@@ -1564,6 +1565,7 @@ pub fn read_vehicle(pid: u32, addr: u64) -> Result<VehicleInfo> {
         fields,
         gears,
         gear_begin,
+        variants: vec![addr],
     })
 }
 
@@ -1722,20 +1724,23 @@ fn find_canonical_vehicle_addrs(
                 if ptr == 0 {
                     continue;
                 }
-                if addresses.contains(&ptr) {
-                    let Ok(meta) = read_u64(pid, slot_addr + 8) else {
-                        invalid += 1;
-                        continue;
-                    };
-                    if meta == ptr.wrapping_sub(0x10) {
-                        valid += 1;
-                        if let Some(name) = names.get(&ptr) {
-                            classes.insert(*name);
-                        }
-                        canonical.push(ptr);
-                    } else {
-                        invalid += 1;
-                    }
+                let Ok(meta) = read_u64(pid, slot_addr + 8) else {
+                    invalid += 1;
+                    continue;
+                };
+                if meta != ptr.wrapping_sub(0x10) {
+                    invalid += 1;
+                    continue;
+                }
+                if let Some(name) = names.get(&ptr) {
+                    valid += 1;
+                    classes.insert(*name);
+                    canonical.push(ptr);
+                } else if read_u64(pid, ptr).is_ok() {
+                    // The registry also holds machine classes that are not
+                    // mapped yet. They are still valid slots in the same
+                    // table, so do not reject the whole registry window.
+                    valid += 1;
                 } else {
                     invalid += 1;
                 }
@@ -1767,26 +1772,26 @@ fn one_per_class(
     found: Vec<VehicleInfo>,
     canonical: &std::collections::HashSet<u64>,
 ) -> Vec<VehicleInfo> {
-    let mut selected: std::collections::HashMap<&'static str, VehicleInfo> =
+    let mut grouped: std::collections::HashMap<&'static str, Vec<VehicleInfo>> =
         std::collections::HashMap::new();
     for vehicle in found {
-        let name = vehicle.name();
-        match selected.get(name) {
-            None => {
-                selected.insert(name, vehicle);
-            }
-            Some(current) => {
-                let current_canonical = canonical.contains(&current.addr);
-                let vehicle_canonical = canonical.contains(&vehicle.addr);
-                if (vehicle_canonical && !current_canonical)
-                    || (vehicle_canonical == current_canonical && vehicle.addr < current.addr)
-                {
-                    selected.insert(name, vehicle);
-                }
-            }
-        }
+        grouped.entry(vehicle.name()).or_default().push(vehicle);
     }
-    selected.into_values().collect()
+    let mut selected = Vec::new();
+    for (_, mut group) in grouped {
+        group.sort_by_key(|vehicle| (!canonical.contains(&vehicle.addr), vehicle.addr));
+        let mut iter = group.into_iter();
+        let Some(mut best) = iter.next() else {
+            continue;
+        };
+        let mut variants: Vec<u64> = iter.map(|vehicle| vehicle.addr).collect();
+        variants.push(best.addr);
+        variants.sort_unstable();
+        variants.dedup();
+        best.variants = variants;
+        selected.push(best);
+    }
+    selected
 }
 
 fn sort_vehicles(mut found: Vec<VehicleInfo>) -> Vec<VehicleInfo> {
@@ -1938,9 +1943,54 @@ pub fn write_scaled_vehicle(pid: u32, addr: u64, mult: f32) -> Result<()> {
     Ok(())
 }
 
+pub fn write_vehicle_field_variants(pid: u32, addrs: &[u64], name: &str, value: f32) -> Result<()> {
+    for &addr in addrs {
+        write_vehicle_field(pid, addr, name, value)?;
+    }
+    Ok(())
+}
+
+pub fn write_vehicle_gear_variants(
+    pid: u32,
+    addrs: &[u64],
+    index: usize,
+    value: f32,
+) -> Result<()> {
+    for &addr in addrs {
+        write_vehicle_gear(pid, addr, index, value)?;
+    }
+    Ok(())
+}
+
+pub fn write_scaled_vehicle_variants(pid: u32, addrs: &[u64], mult: f32) -> Result<()> {
+    for &addr in addrs {
+        write_scaled_vehicle(pid, addr, mult)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_per_class_keeps_canonical_and_variants() {
+        let profile = &VEHICLE_PROFILES[0];
+        let make = |addr| VehicleInfo {
+            addr,
+            profile,
+            fields: Vec::new(),
+            gears: Vec::new(),
+            gear_begin: 0,
+            variants: vec![addr],
+        };
+        let found = vec![make(0x100), make(0x300), make(0x200)];
+        let canonical = std::collections::HashSet::from([0x300]);
+        let selected = one_per_class(found, &canonical);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].addr, 0x300);
+        assert_eq!(selected[0].variants, vec![0x100, 0x200, 0x300]);
+    }
 
     #[test]
     fn every_field_has_a_stock_value() {

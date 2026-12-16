@@ -17,8 +17,10 @@ Works with the game running natively on Windows, or under Proton on Linux.
   Only machines currently loaded by the game are listed, so spawn a machine before scanning. Both fast
   scan and deep scan identify the class, so the trainer shows names such as Dozer or Truck instead of a
   bare address. One canonical config is shown per class; duplicate attachment or bucket copies that
-  share the same body fields are filtered out. Modified values are accepted by the validator, so a
-  config does not disappear from the trainer after you apply an extreme stat.
+  share the same body fields are filtered out of the list, and edits to a class are applied to all of
+  its loaded variants so excavator attachments such as bucket, breaker and claw stay consistent.
+  Modified values are accepted by the validator, so a config does not disappear from the trainer
+  after you apply an extreme stat.
 
 Every stat has its own input and **Apply** button, so nothing is changed unless you ask for it. Preset
 buttons (`1x stock`, `2x stock`, `5x stock`, `10x stock`) exist where they make sense.
