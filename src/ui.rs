@@ -18,6 +18,7 @@ pub enum Section {
     Player,
     Dynamite,
     Vehicles,
+    Weather,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +48,7 @@ pub enum Message {
     ScanVehicles,
     DeepScanVehicles,
     VehiclesScanned(Result<Vec<VehicleInfo>, String>),
+    ToggleRain,
 }
 
 #[derive(Default)]
@@ -58,6 +60,8 @@ pub struct App {
     section: Section,
     inputs: HashMap<String, String>,
     busy: bool,
+    rain_off: Option<game::RainOff>,
+    rain_disabled: bool,
 }
 
 impl App {
@@ -120,6 +124,11 @@ impl App {
         }
     }
 
+    fn stop_rain(&mut self) {
+        self.rain_off = None;
+        self.rain_disabled = false;
+    }
+
     fn parse_key_f32(&self, key: &str) -> Option<f32> {
         self.inputs.get(key)?.trim().parse::<f32>().ok()
     }
@@ -145,6 +154,7 @@ impl App {
                 if self.busy {
                     return Task::none();
                 }
+                self.stop_rain();
                 self.busy = true;
                 self.status = "Scanning for Dirt Town...".into();
                 Task::perform(
@@ -156,6 +166,7 @@ impl App {
                 self.busy = false;
                 match result {
                     Ok(connected) => {
+                        self.stop_rain();
                         self.pid = Some(connected.pid);
                         self.status = format!(
                             "Connected to pid {} (game state {:#x}).",
@@ -388,6 +399,27 @@ impl App {
                 }
                 Task::none()
             }
+            Message::ToggleRain => {
+                if self.rain_disabled {
+                    self.rain_off = None;
+                    self.rain_disabled = false;
+                    self.refresh_game();
+                    self.status = "Rain control released. Normal weather restored.".into();
+                } else if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
+                    match game::RainOff::start(pid, g.base) {
+                        Ok(rain) => {
+                            self.rain_off = Some(rain);
+                            self.rain_disabled = true;
+                            self.refresh_game();
+                            self.status = "Rain disabled on the host.".into();
+                        }
+                        Err(e) => self.set_error(e),
+                    }
+                } else {
+                    self.status = "Connect to the game first.".into();
+                }
+                Task::none()
+            }
         }
     }
 
@@ -412,6 +444,7 @@ impl App {
             section_button("Player", Section::Player, self.section),
             section_button("Dynamite", Section::Dynamite, self.section),
             section_button("Vehicles", Section::Vehicles, self.section),
+            section_button("Weather", Section::Weather, self.section),
             horizontal_space(),
             connect_button,
             refresh_button,
@@ -424,6 +457,7 @@ impl App {
             Section::Player => self.player_view(),
             Section::Dynamite => self.dynamite_view(),
             Section::Vehicles => self.vehicles_view(),
+            Section::Weather => self.weather_view(),
         };
 
         let body = column![header, tabs, scrollable(content).height(Length::Fill),]
@@ -693,6 +727,60 @@ impl App {
             ));
         }
         col.into()
+    }
+
+    fn weather_view(&self) -> Element<'_, Message> {
+        let Some(g) = &self.game else {
+            return container(
+                column![
+                    text("Weather").size(22),
+                    text("Launch Dirt Town, load into a session, then press Connect.").size(12),
+                ]
+                .spacing(8),
+            )
+            .padding(12)
+            .into();
+        };
+        let weather = &g.weather;
+        let label = if self.rain_disabled {
+            "Turn rain back on"
+        } else {
+            "Disable rain (host)"
+        };
+        let status = if self.rain_disabled {
+            "Active: host rain is held at 0 mm/h and new rain spells are suppressed."
+        } else {
+            "Off: normal host weather."
+        };
+        let toggle = button(text(label)).on_press(Message::ToggleRain);
+        let table = column![
+            row![
+                text("Rain override").width(Length::Fixed(LABEL_W)),
+                toggle,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text(status).size(12),
+            text(format!("Current rain: {:.1} mm/h", weather.rain_mm_h)).size(13),
+            text(format!("Current snow: {:.2} m/h", weather.snow_m_h)).size(13),
+            text(format!("Wetness: {:.2}", weather.wetness)).size(13),
+            text(format!("Season: {}", weather.season_name())).size(13),
+            text(format!(
+                "Season rain rates (Summer / Fall / Winter / Spring): {:.1} / {:.1} / {:.1} / {:.1} mm/h",
+                weather.season_rain[0],
+                weather.season_rain[1],
+                weather.season_rain[2],
+                weather.season_rain[3]
+            ))
+            .size(13),
+        ]
+        .spacing(6);
+        section(
+            "Weather",
+            "Host-only rain control. Active rain stops and new rain spells are suppressed while the override is on. Snow and wetness are not changed. Keep the trainer open while enabled.",
+            None,
+            table.into(),
+        )
     }
 }
 

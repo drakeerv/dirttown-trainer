@@ -12,6 +12,7 @@ fn main() {
     let write_test = args.iter().any(|a| a == "--write-test");
     let vehicle_write_test = args.iter().any(|a| a == "--vehicle-write-test");
     let vehicle_scale_test = args.iter().any(|a| a == "--vehicle-scale-test");
+    let rain_off_test = args.iter().any(|a| a == "--rain-off-test");
 
     println!("=== diagnostics ===");
     for line in game::debug_info() {
@@ -30,6 +31,38 @@ fn main() {
             println!("money: {:.2}", connected.game.money);
             println!("tick: {}", connected.game.tick);
             println!("max charges: {}", connected.game.max_charges);
+            let weather = &connected.game.weather;
+            println!(
+                "weather rain: {:.1} mm/h, snow: {:.2} m/h, wetness: {:.2}, season: {}",
+                weather.rain_mm_h,
+                weather.snow_m_h,
+                weather.wetness,
+                weather.season_name()
+            );
+            println!("weather season rain: {:?}", weather.season_rain);
+            if rain_off_test {
+                let before = connected.game.weather.clone();
+                match game::RainOff::start(connected.pid, connected.game.base) {
+                    Ok(rain) => {
+                        match game::read_weather(connected.pid, connected.game.base) {
+                            Ok(active) => println!(
+                                "rain-off active: rain={:.1}, season_rain={:?}",
+                                active.rain_mm_h, active.season_rain
+                            ),
+                            Err(e) => eprintln!("rain-off active read failed: {e:#}"),
+                        }
+                        drop(rain);
+                        match game::read_weather(connected.pid, connected.game.base) {
+                            Ok(after) => println!(
+                                "rain-off restored: rain={:.1} (was {:.1}), season_rain={:?} (was {:?})",
+                                after.rain_mm_h, before.rain_mm_h, after.season_rain, before.season_rain
+                            ),
+                            Err(e) => eprintln!("rain-off restored read failed: {e:#}"),
+                        }
+                    }
+                    Err(e) => eprintln!("rain-off test failed: {e:#}"),
+                }
+            }
             if write_test {
                 let base = connected.game.base;
                 let pid = connected.pid;

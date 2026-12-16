@@ -11,6 +11,11 @@ pub const PLAYER_NAME_OFF: u64 = 0x1DA0;
 pub const BLAST_OFF: u64 = 0x6608;
 pub const MAX_CHARGES_OFF: u64 = 0x11BF8;
 pub const AVATAR_OFF: u64 = 0x13CE0;
+pub const RAIN_OFF: u64 = 0x12F0;
+const SNOW_OFF: u64 = 0x1294;
+const WETNESS_OFF: u64 = 0x12F4;
+const SEASON_OFF: u64 = 0x1314;
+const SEASON_RAIN_OFFS: [u64; 4] = [0x1330, 0x135C, 0x1388, 0x13B4];
 
 #[derive(Clone, Copy)]
 pub struct FieldDef {
@@ -736,6 +741,27 @@ impl VehicleInfo {
 }
 
 #[derive(Debug, Clone)]
+pub struct WeatherState {
+    pub rain_mm_h: f32,
+    pub snow_m_h: f32,
+    pub wetness: f32,
+    pub season: u8,
+    pub season_rain: [f32; 4],
+}
+
+impl WeatherState {
+    pub fn season_name(&self) -> &'static str {
+        match self.season {
+            0 => "Summer",
+            1 => "Fall",
+            2 => "Winter",
+            3 => "Spring",
+            _ => "Unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct GameState {
     pub base: u64,
     pub money: f64,
@@ -743,6 +769,7 @@ pub struct GameState {
     pub max_charges: i32,
     pub blast: Vec<(&'static str, f32)>,
     pub walk: Vec<(&'static str, f32)>,
+    pub weather: WeatherState,
 }
 
 #[derive(Debug, Clone)]
@@ -1162,6 +1189,78 @@ pub fn debug_info() -> Vec<String> {
     out
 }
 
+pub fn read_weather(pid: u32, base: u64) -> Result<WeatherState> {
+    let mut season_rain = [0.0f32; 4];
+    for (index, offset) in SEASON_RAIN_OFFS.iter().enumerate() {
+        season_rain[index] = read_f32(pid, base + offset)?;
+    }
+    let season = memory::read(pid, base + SEASON_OFF, 1)?[0];
+    Ok(WeatherState {
+        rain_mm_h: read_f32(pid, base + RAIN_OFF)?,
+        snow_m_h: read_f32(pid, base + SNOW_OFF)?,
+        wetness: read_f32(pid, base + WETNESS_OFF)?,
+        season,
+        season_rain,
+    })
+}
+
+pub fn write_rain_off(pid: u32, base: u64) -> Result<()> {
+    write_f32(pid, base + RAIN_OFF, 0.0)?;
+    for offset in SEASON_RAIN_OFFS {
+        write_f32(pid, base + offset, 0.0)?;
+    }
+    Ok(())
+}
+
+pub struct RainOff {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+    pid: u32,
+    base: u64,
+    saved_rain: f32,
+    saved_season_rain: [f32; 4],
+}
+
+impl RainOff {
+    pub fn start(pid: u32, base: u64) -> Result<Self> {
+        let saved_rain = read_f32(pid, base + RAIN_OFF)?;
+        let mut saved_season_rain = [0.0f32; 4];
+        for (index, offset) in SEASON_RAIN_OFFS.iter().enumerate() {
+            saved_season_rain[index] = read_f32(pid, base + offset)?;
+        }
+        write_rain_off(pid, base)?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let handle = std::thread::spawn(move || {
+            while !stop_thread.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = write_rain_off(pid, base);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        });
+        Ok(Self {
+            stop,
+            handle: Some(handle),
+            pid,
+            base,
+            saved_rain,
+            saved_season_rain,
+        })
+    }
+}
+
+impl Drop for RainOff {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        let _ = write_f32(self.pid, self.base + RAIN_OFF, self.saved_rain);
+        for (index, offset) in SEASON_RAIN_OFFS.iter().enumerate() {
+            let _ = write_f32(self.pid, self.base + offset, self.saved_season_rain[index]);
+        }
+    }
+}
+
 pub fn read_game(pid: u32, base: u64) -> Result<GameState> {
     let money = read_f64(pid, base + CRED_OFF)?;
     let tick = read_u32(pid, base + TICK_OFF)?;
@@ -1174,6 +1273,7 @@ pub fn read_game(pid: u32, base: u64) -> Result<GameState> {
     for field in WALK_FIELDS {
         walk.push((field.name, read_f32(pid, base + AVATAR_OFF + field.offset)?));
     }
+    let weather = read_weather(pid, base)?;
     Ok(GameState {
         base,
         money,
@@ -1181,6 +1281,7 @@ pub fn read_game(pid: u32, base: u64) -> Result<GameState> {
         max_charges,
         blast,
         walk,
+        weather,
     })
 }
 
