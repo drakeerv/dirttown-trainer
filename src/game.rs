@@ -11,11 +11,21 @@ pub const PLAYER_NAME_OFF: u64 = 0x1DA0;
 pub const BLAST_OFF: u64 = 0x6608;
 pub const MAX_CHARGES_OFF: u64 = 0x11BF8;
 pub const AVATAR_OFF: u64 = 0x13CE0;
+pub const TEMP_OFF: u64 = 0x129C;
 pub const RAIN_OFF: u64 = 0x12F0;
 const SNOW_OFF: u64 = 0x1294;
 const WETNESS_OFF: u64 = 0x12F4;
 const SEASON_OFF: u64 = 0x1314;
-const SEASON_RAIN_OFFS: [u64; 4] = [0x1330, 0x135C, 0x1388, 0x13B4];
+const SEASON_TABLE_OFF: u64 = 0x132C;
+const SEASON_STRIDE: u64 = 0x2C;
+const SEASON_TEMP_FIELD: u64 = 0x00;
+const SEASON_RAIN_FIELD: u64 = 0x04;
+const SEASON_SNOW_FIELD: u64 = 0x08;
+const SEASON_WETNESS_FIELD: u64 = 0x20;
+
+fn season_offset(index: usize, field: u64) -> u64 {
+    SEASON_TABLE_OFF + index as u64 * SEASON_STRIDE + field
+}
 
 #[derive(Clone, Copy)]
 pub struct FieldDef {
@@ -742,11 +752,63 @@ impl VehicleInfo {
 
 #[derive(Debug, Clone)]
 pub struct WeatherState {
+    pub temperature_c: f32,
     pub rain_mm_h: f32,
     pub snow_m_h: f32,
     pub wetness: f32,
     pub season: u8,
+    pub season_temp: [f32; 4],
     pub season_rain: [f32; 4],
+    pub season_snow: [f32; 4],
+    pub season_wetness: [f32; 4],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct WeatherTarget {
+    pub season: u8,
+    pub temperature_c: f32,
+    pub rain_mm_h: f32,
+    pub snow_m_h: f32,
+    pub wetness: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SeasonDefaults {
+    pub temperature_c: f32,
+    pub rain_mm_h: f32,
+    pub snow_m_h: f32,
+    pub wetness: f32,
+}
+
+impl SeasonDefaults {
+    pub fn stock(season: u8) -> Self {
+        match season.min(3) {
+            0 => Self {
+                temperature_c: 15.0,
+                rain_mm_h: 10.0,
+                snow_m_h: 0.0,
+                wetness: 0.0,
+            },
+            1 => Self {
+                temperature_c: 6.0,
+                rain_mm_h: 20.0,
+                snow_m_h: 0.0,
+                wetness: 0.0,
+            },
+            2 => Self {
+                temperature_c: -5.0,
+                rain_mm_h: 0.0,
+                snow_m_h: 0.3,
+                wetness: 1.0,
+            },
+            _ => Self {
+                temperature_c: 8.0,
+                rain_mm_h: 8.0,
+                snow_m_h: 0.0,
+                wetness: 0.9,
+            },
+        }
+    }
 }
 
 impl WeatherState {
@@ -1190,50 +1252,140 @@ pub fn debug_info() -> Vec<String> {
 }
 
 pub fn read_weather(pid: u32, base: u64) -> Result<WeatherState> {
+    let mut season_temp = [0.0f32; 4];
     let mut season_rain = [0.0f32; 4];
-    for (index, offset) in SEASON_RAIN_OFFS.iter().enumerate() {
-        season_rain[index] = read_f32(pid, base + offset)?;
+    let mut season_snow = [0.0f32; 4];
+    let mut season_wetness = [0.0f32; 4];
+    for index in 0..4 {
+        season_temp[index] = read_f32(pid, base + season_offset(index, SEASON_TEMP_FIELD))?;
+        season_rain[index] = read_f32(pid, base + season_offset(index, SEASON_RAIN_FIELD))?;
+        season_snow[index] = read_f32(pid, base + season_offset(index, SEASON_SNOW_FIELD))?;
+        season_wetness[index] = read_f32(pid, base + season_offset(index, SEASON_WETNESS_FIELD))?;
     }
     let season = memory::read(pid, base + SEASON_OFF, 1)?[0];
     Ok(WeatherState {
+        temperature_c: read_f32(pid, base + TEMP_OFF)?,
         rain_mm_h: read_f32(pid, base + RAIN_OFF)?,
         snow_m_h: read_f32(pid, base + SNOW_OFF)?,
         wetness: read_f32(pid, base + WETNESS_OFF)?,
         season,
+        season_temp,
         season_rain,
+        season_snow,
+        season_wetness,
     })
 }
 
-pub fn write_rain_off(pid: u32, base: u64) -> Result<()> {
-    write_f32(pid, base + RAIN_OFF, 0.0)?;
-    for offset in SEASON_RAIN_OFFS {
-        write_f32(pid, base + offset, 0.0)?;
+#[derive(Clone, Copy)]
+struct WeatherSaved {
+    season: u8,
+    temperature_c: f32,
+    rain_mm_h: f32,
+    snow_m_h: f32,
+    wetness: f32,
+    season_temp: [f32; 4],
+    season_rain: [f32; 4],
+    season_snow: [f32; 4],
+    season_wetness: [f32; 4],
+}
+
+fn saved_weather(state: &WeatherState) -> WeatherSaved {
+    WeatherSaved {
+        season: state.season,
+        temperature_c: state.temperature_c,
+        rain_mm_h: state.rain_mm_h,
+        snow_m_h: state.snow_m_h,
+        wetness: state.wetness,
+        season_temp: state.season_temp,
+        season_rain: state.season_rain,
+        season_snow: state.season_snow,
+        season_wetness: state.season_wetness,
+    }
+}
+
+fn write_weather_target(pid: u32, base: u64, target: WeatherTarget) -> Result<()> {
+    write_f32(pid, base + TEMP_OFF, target.temperature_c)?;
+    write_f32(pid, base + RAIN_OFF, target.rain_mm_h)?;
+    write_f32(pid, base + SNOW_OFF, target.snow_m_h)?;
+    write_f32(pid, base + WETNESS_OFF, target.wetness)?;
+    memory::write(pid, base + SEASON_OFF, &[target.season])?;
+    for index in 0..4 {
+        write_f32(
+            pid,
+            base + season_offset(index, SEASON_TEMP_FIELD),
+            target.temperature_c,
+        )?;
+        write_f32(
+            pid,
+            base + season_offset(index, SEASON_RAIN_FIELD),
+            target.rain_mm_h,
+        )?;
+        write_f32(
+            pid,
+            base + season_offset(index, SEASON_SNOW_FIELD),
+            target.snow_m_h,
+        )?;
+        write_f32(
+            pid,
+            base + season_offset(index, SEASON_WETNESS_FIELD),
+            target.wetness,
+        )?;
     }
     Ok(())
 }
 
-pub struct RainOff {
+fn restore_weather_saved(pid: u32, base: u64, saved: &WeatherSaved) -> Result<()> {
+    write_f32(pid, base + TEMP_OFF, saved.temperature_c)?;
+    write_f32(pid, base + RAIN_OFF, saved.rain_mm_h)?;
+    write_f32(pid, base + SNOW_OFF, saved.snow_m_h)?;
+    write_f32(pid, base + WETNESS_OFF, saved.wetness)?;
+    memory::write(pid, base + SEASON_OFF, &[saved.season])?;
+    for index in 0..4 {
+        write_f32(
+            pid,
+            base + season_offset(index, SEASON_TEMP_FIELD),
+            saved.season_temp[index],
+        )?;
+        write_f32(
+            pid,
+            base + season_offset(index, SEASON_RAIN_FIELD),
+            saved.season_rain[index],
+        )?;
+        write_f32(
+            pid,
+            base + season_offset(index, SEASON_SNOW_FIELD),
+            saved.season_snow[index],
+        )?;
+        write_f32(
+            pid,
+            base + season_offset(index, SEASON_WETNESS_FIELD),
+            saved.season_wetness[index],
+        )?;
+    }
+    Ok(())
+}
+
+pub struct WeatherOverride {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
     pid: u32,
     base: u64,
-    saved_rain: f32,
-    saved_season_rain: [f32; 4],
+    saved: WeatherSaved,
 }
 
-impl RainOff {
-    pub fn start(pid: u32, base: u64) -> Result<Self> {
-        let saved_rain = read_f32(pid, base + RAIN_OFF)?;
-        let mut saved_season_rain = [0.0f32; 4];
-        for (index, offset) in SEASON_RAIN_OFFS.iter().enumerate() {
-            saved_season_rain[index] = read_f32(pid, base + offset)?;
+impl WeatherOverride {
+    pub fn start(pid: u32, base: u64, target: WeatherTarget) -> Result<Self> {
+        let state = read_weather(pid, base)?;
+        let saved = saved_weather(&state);
+        if let Err(error) = write_weather_target(pid, base, target) {
+            let _ = restore_weather_saved(pid, base, &saved);
+            return Err(error);
         }
-        write_rain_off(pid, base)?;
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop_thread = stop.clone();
         let handle = std::thread::spawn(move || {
             while !stop_thread.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = write_rain_off(pid, base);
+                let _ = write_weather_target(pid, base, target);
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
         });
@@ -1242,22 +1394,18 @@ impl RainOff {
             handle: Some(handle),
             pid,
             base,
-            saved_rain,
-            saved_season_rain,
+            saved,
         })
     }
 }
 
-impl Drop for RainOff {
+impl Drop for WeatherOverride {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-        let _ = write_f32(self.pid, self.base + RAIN_OFF, self.saved_rain);
-        for (index, offset) in SEASON_RAIN_OFFS.iter().enumerate() {
-            let _ = write_f32(self.pid, self.base + offset, self.saved_season_rain[index]);
-        }
+        let _ = restore_weather_saved(self.pid, self.base, &self.saved);
     }
 }
 

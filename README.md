@@ -9,7 +9,7 @@ Works with the game running natively on Windows, or under Proton on Linux.
 - **Money** : set, add to, or subtract from the live account balance.
 - **Player / on foot** : walk speed, acceleration, run, sprint, turn rate, jump speed, capsule size, step-up.
 - **Dynamite / explosions** : max simultaneously placed charges plus every `[blast]` stat: radius, throw speed, crater radius/depth/budget, launch/release speeds, spray, soil disturbance, etc.
-- **Weather** : host-only rain override. While enabled, the host's live rain rate and all four seasonal rain rates are held at zero, stopping active rain and suppressing new rain spells. Snow and wetness are unchanged. Turning the override off or closing the trainer restores the original rain rates.
+- **Weather** : host-only weather override. Pick a season and set temperature, rain, snow and wetness, then **Apply and hold** to force those values continuously. **Reset to season defaults** fills the inputs with that season's stock values so you can change just one field, such as rain, while keeping the rest. This can start rain, hold constant rain, make it snow, set temperature, or change the season. **Release weather** or closing the trainer restores the original current weather and seasonal values. Snow accumulation works best at or below 0 C. Keep the trainer open while active.
 - **Vehicles** : scans for live machine configs and exposes every mapped stat individually per class.
   Mapped classes: **dirtbike**, **dozer**, **large loader**, **hauler**, **compactor**, **truck** and **excavator**.
   Each class lists its own values, including body mass, track or wheelbase, rimpull or engine torque,

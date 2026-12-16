@@ -33,7 +33,8 @@ fn main() {
             println!("max charges: {}", connected.game.max_charges);
             let weather = &connected.game.weather;
             println!(
-                "weather rain: {:.1} mm/h, snow: {:.2} m/h, wetness: {:.2}, season: {}",
+                "weather temp: {:.1} C, rain: {:.1} mm/h, snow: {:.2} m/h, wetness: {:.2}, season: {}",
+                weather.temperature_c,
                 weather.rain_mm_h,
                 weather.snow_m_h,
                 weather.wetness,
@@ -42,25 +43,32 @@ fn main() {
             println!("weather season rain: {:?}", weather.season_rain);
             if rain_off_test {
                 let before = connected.game.weather.clone();
-                match game::RainOff::start(connected.pid, connected.game.base) {
-                    Ok(rain) => {
+                let target = game::WeatherTarget {
+                    season: before.season,
+                    temperature_c: before.temperature_c,
+                    rain_mm_h: 0.0,
+                    snow_m_h: before.snow_m_h,
+                    wetness: before.wetness,
+                };
+                match game::WeatherOverride::start(connected.pid, connected.game.base, target) {
+                    Ok(over) => {
                         match game::read_weather(connected.pid, connected.game.base) {
                             Ok(active) => println!(
-                                "rain-off active: rain={:.1}, season_rain={:?}",
+                                "weather override active: rain={:.1}, season_rain={:?}",
                                 active.rain_mm_h, active.season_rain
                             ),
-                            Err(e) => eprintln!("rain-off active read failed: {e:#}"),
+                            Err(e) => eprintln!("weather override active read failed: {e:#}"),
                         }
-                        drop(rain);
+                        drop(over);
                         match game::read_weather(connected.pid, connected.game.base) {
                             Ok(after) => println!(
-                                "rain-off restored: rain={:.1} (was {:.1}), season_rain={:?} (was {:?})",
+                                "weather override restored: rain={:.1} (was {:.1}), season_rain={:?} (was {:?})",
                                 after.rain_mm_h, before.rain_mm_h, after.season_rain, before.season_rain
                             ),
-                            Err(e) => eprintln!("rain-off restored read failed: {e:#}"),
+                            Err(e) => eprintln!("weather override restored read failed: {e:#}"),
                         }
                     }
-                    Err(e) => eprintln!("rain-off test failed: {e:#}"),
+                    Err(e) => eprintln!("weather override test failed: {e:#}"),
                 }
             }
             if write_test {

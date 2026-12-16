@@ -48,7 +48,10 @@ pub enum Message {
     ScanVehicles,
     DeepScanVehicles,
     VehiclesScanned(Result<Vec<VehicleInfo>, String>),
-    ToggleRain,
+    SelectWeatherSeason(u8),
+    ResetWeatherDefaults,
+    ApplyWeather,
+    ReleaseWeather,
 }
 
 #[derive(Default)]
@@ -60,8 +63,8 @@ pub struct App {
     section: Section,
     inputs: HashMap<String, String>,
     busy: bool,
-    rain_off: Option<game::RainOff>,
-    rain_disabled: bool,
+    weather_override: Option<game::WeatherOverride>,
+    weather_season: u8,
 }
 
 impl App {
@@ -93,6 +96,18 @@ impl App {
                 .unwrap_or(0.0);
             self.inputs
                 .insert("jump_height".into(), fmt_f32(jump * jump / (2.0 * JUMP_G)));
+            if self.weather_override.is_none() {
+                let weather = &g.weather;
+                self.inputs
+                    .insert("weather.temp".into(), fmt_f32(weather.temperature_c));
+                self.inputs
+                    .insert("weather.rain".into(), fmt_f32(weather.rain_mm_h));
+                self.inputs
+                    .insert("weather.snow".into(), fmt_f32(weather.snow_m_h));
+                self.inputs
+                    .insert("weather.wetness".into(), fmt_f32(weather.wetness));
+                self.weather_season = weather.season.min(3);
+            }
         }
         let vehicles = self.vehicles.clone();
         for v in &vehicles {
@@ -124,9 +139,8 @@ impl App {
         }
     }
 
-    fn stop_rain(&mut self) {
-        self.rain_off = None;
-        self.rain_disabled = false;
+    fn stop_weather(&mut self) {
+        self.weather_override = None;
     }
 
     fn parse_key_f32(&self, key: &str) -> Option<f32> {
@@ -154,7 +168,7 @@ impl App {
                 if self.busy {
                     return Task::none();
                 }
-                self.stop_rain();
+                self.stop_weather();
                 self.busy = true;
                 self.status = "Scanning for Dirt Town...".into();
                 Task::perform(
@@ -166,7 +180,7 @@ impl App {
                 self.busy = false;
                 match result {
                     Ok(connected) => {
-                        self.stop_rain();
+                        self.stop_weather();
                         self.pid = Some(connected.pid);
                         self.status = format!(
                             "Connected to pid {} (game state {:#x}).",
@@ -399,24 +413,86 @@ impl App {
                 }
                 Task::none()
             }
-            Message::ToggleRain => {
-                if self.rain_disabled {
-                    self.rain_off = None;
-                    self.rain_disabled = false;
-                    self.refresh_game();
-                    self.status = "Rain control released. Normal weather restored.".into();
-                } else if let (Some(pid), Some(g)) = (self.pid, self.game.clone()) {
-                    match game::RainOff::start(pid, g.base) {
-                        Ok(rain) => {
-                            self.rain_off = Some(rain);
-                            self.rain_disabled = true;
-                            self.refresh_game();
-                            self.status = "Rain disabled on the host.".into();
-                        }
-                        Err(e) => self.set_error(e),
-                    }
-                } else {
+            Message::SelectWeatherSeason(season) => {
+                self.weather_season = season.min(3);
+                Task::none()
+            }
+            Message::ResetWeatherDefaults => {
+                let defaults = game::SeasonDefaults::stock(self.weather_season);
+                self.inputs
+                    .insert("weather.temp".into(), fmt_f32(defaults.temperature_c));
+                self.inputs
+                    .insert("weather.rain".into(), fmt_f32(defaults.rain_mm_h));
+                self.inputs
+                    .insert("weather.snow".into(), fmt_f32(defaults.snow_m_h));
+                self.inputs
+                    .insert("weather.wetness".into(), fmt_f32(defaults.wetness));
+                self.status =
+                    "Loaded season defaults. Edit values, then press Apply and hold.".into();
+                Task::none()
+            }
+            Message::ApplyWeather => {
+                let Some(pid) = self.pid else {
                     self.status = "Connect to the game first.".into();
+                    return Task::none();
+                };
+                let Some(g) = self.game.clone() else {
+                    self.status = "Connect to the game first.".into();
+                    return Task::none();
+                };
+                let parse = |key: &str| {
+                    self.inputs
+                        .get(key)
+                        .and_then(|value| value.trim().parse::<f32>().ok())
+                };
+                let (Some(temperature), Some(rain), Some(snow), Some(wetness)) = (
+                    parse("weather.temp"),
+                    parse("weather.rain"),
+                    parse("weather.snow"),
+                    parse("weather.wetness"),
+                ) else {
+                    self.status =
+                        "Enter valid numbers for temperature, rain, snow and wetness.".into();
+                    return Task::none();
+                };
+                if !temperature.is_finite()
+                    || !rain.is_finite()
+                    || !snow.is_finite()
+                    || !wetness.is_finite()
+                {
+                    self.status = "Weather values must be finite numbers.".into();
+                    return Task::none();
+                }
+                if rain < 0.0 || snow < 0.0 || !(0.0..=1.0).contains(&wetness) {
+                    self.status =
+                        "Rain and snow cannot be negative, and wetness must be 0 to 1.".into();
+                    return Task::none();
+                }
+                let target = game::WeatherTarget {
+                    season: self.weather_season.min(3),
+                    temperature_c: temperature,
+                    rain_mm_h: rain,
+                    snow_m_h: snow,
+                    wetness,
+                };
+                self.weather_override = None;
+                match game::WeatherOverride::start(pid, g.base, target) {
+                    Ok(over) => {
+                        self.weather_override = Some(over);
+                        self.refresh_game();
+                        self.status = "Weather override applied and held on the host.".into();
+                    }
+                    Err(e) => self.set_error(e),
+                }
+                Task::none()
+            }
+            Message::ReleaseWeather => {
+                let was_active = self.weather_override.take().is_some();
+                if was_active {
+                    self.refresh_game();
+                    self.status = "Weather override released. Original weather restored.".into();
+                } else {
+                    self.status = "No weather override active.".into();
                 }
                 Task::none()
             }
@@ -742,29 +818,58 @@ impl App {
             .into();
         };
         let weather = &g.weather;
-        let label = if self.rain_disabled {
-            "Turn rain back on"
+        let active = self.weather_override.is_some();
+        let state = if active {
+            "Override active: values are held continuously. Release restores the original weather."
         } else {
-            "Disable rain (host)"
+            "No override active. Inputs show the current host weather."
         };
-        let status = if self.rain_disabled {
-            "Active: host rain is held at 0 mm/h and new rain spells are suppressed."
+        let release: Element<'_, Message> = if active {
+            button(text("Release weather"))
+                .on_press(Message::ReleaseWeather)
+                .into()
         } else {
-            "Off: normal host weather."
+            button(text("Release weather")).into()
         };
-        let toggle = button(text(label)).on_press(Message::ToggleRain);
-        let table = column![
+        let row = |label: &'static str, key: &'static str, unit: &'static str| {
             row![
-                text("Rain override").width(Length::Fixed(LABEL_W)),
-                toggle,
+                text(label).width(Length::Fixed(LABEL_W)),
+                text_input("", self.input(key))
+                    .on_input(move |value| Message::Input(key.into(), value))
+                    .width(Length::Fixed(INPUT_W)),
+                text(unit).size(12),
             ]
             .spacing(8)
-            .align_y(Alignment::Center),
-            text(status).size(12),
-            text(format!("Current rain: {:.1} mm/h", weather.rain_mm_h)).size(13),
-            text(format!("Current snow: {:.2} m/h", weather.snow_m_h)).size(13),
-            text(format!("Wetness: {:.2}", weather.wetness)).size(13),
-            text(format!("Season: {}", weather.season_name())).size(13),
+            .align_y(Alignment::Center)
+        };
+        let season_row = row![
+            text("season").width(Length::Fixed(LABEL_W)),
+            season_choice("Summer", 0, self.weather_season),
+            season_choice("Fall", 1, self.weather_season),
+            season_choice("Winter", 2, self.weather_season),
+            season_choice("Spring", 3, self.weather_season),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let actions = row![
+            button(text("Reset to season defaults")).on_press(Message::ResetWeatherDefaults),
+            button(text("Apply and hold")).on_press(Message::ApplyWeather),
+            release,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        let table = column![
+            text(format!("Current season: {}", weather.season_name())).size(13),
+            text(format!(
+                "Current temperature: {:.1} C",
+                weather.temperature_c
+            ))
+            .size(13),
+            text(format!(
+                "Current rain: {:.1} mm/h   snow: {:.2} m/h   wetness: {:.2}",
+                weather.rain_mm_h, weather.snow_m_h, weather.wetness
+            ))
+            .size(13),
             text(format!(
                 "Season rain rates (Summer / Fall / Winter / Spring): {:.1} / {:.1} / {:.1} / {:.1} mm/h",
                 weather.season_rain[0],
@@ -773,11 +878,18 @@ impl App {
                 weather.season_rain[3]
             ))
             .size(13),
+            text(state).size(12),
+            season_row,
+            row("temperature (C)", "weather.temp", "C"),
+            row("rain", "weather.rain", "mm/h"),
+            row("snow", "weather.snow", "m/h"),
+            row("wetness", "weather.wetness", "0 to 1"),
+            actions,
         ]
         .spacing(6);
         section(
             "Weather",
-            "Host-only rain control. Active rain stops and new rain spells are suppressed while the override is on. Snow and wetness are not changed. Keep the trainer open while enabled.",
+            "Host-only weather override. Apply and hold forces the selected season, temperature, rain, snow and wetness continuously. Release restores the original weather and season values. Snow works best at or below 0 C. Keep the trainer open while active.",
             None,
             table.into(),
         )
@@ -811,6 +923,17 @@ fn presets(labels: [&'static str; 4], messages: [Message; 4]) -> Element<'static
     .spacing(8)
     .align_y(Alignment::Center)
     .into()
+}
+
+fn season_choice(label: &str, season: u8, current: u8) -> Element<'_, Message> {
+    let label = if season == current {
+        format!("• {label}")
+    } else {
+        label.to_string()
+    };
+    button(text(label))
+        .on_press(Message::SelectWeatherSeason(season))
+        .into()
 }
 
 fn section_button(label: &str, section: Section, current: Section) -> Element<'_, Message> {
